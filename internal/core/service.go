@@ -1,0 +1,609 @@
+// Package core contains the V-Chat service: presence, messaging, groups,
+// file transfer and the store-and-forward outbox.
+package core
+
+import (
+	"context"
+	"errors"
+	"os"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Jeffiston/V-Chat/internal/config"
+	"github.com/Jeffiston/V-Chat/internal/discovery"
+	"github.com/Jeffiston/V-Chat/internal/identity"
+	"github.com/Jeffiston/V-Chat/internal/p2p"
+	"github.com/Jeffiston/V-Chat/internal/store"
+)
+
+// Version is the application version (set with -ldflags at build time).
+var Version = "0.1.0-dev"
+
+// Notifier shows desktop notifications and the unread badge (tray).
+type Notifier interface {
+	Notify(title, body string)
+	SetUnread(n int)
+}
+
+type nopNotifier struct{}
+
+func (nopNotifier) Notify(string, string) {}
+func (nopNotifier) SetUnread(int)         {}
+
+// Options configures a Service.
+type Options struct {
+	Config        *config.Config
+	Identity      *identity.Identity
+	Store         *store.Store
+	Blobs         *BlobStore
+	Client        *p2p.Client
+	P2PPort       int
+	OnlineTimeout time.Duration
+	Logf          func(format string, args ...any)
+}
+
+// Service is the heart of V-Chat.
+type Service struct {
+	cfg     *config.Config
+	id      *identity.Identity
+	st      *store.Store
+	blobs   *BlobStore
+	client  *p2p.Client
+	p2pPort int
+	timeout time.Duration
+	logf    func(string, ...any)
+
+	// Bus delivers live events to UI clients.
+	Bus *Bus
+
+	mu       sync.Mutex
+	ctx      context.Context
+	notifier Notifier
+	announce func()
+	online   map[string]time.Time
+	ui       uiState
+	workers  map[string]*worker
+	lastTS   int64
+}
+
+type uiState struct {
+	visible bool
+	conv    string
+	at      time.Time
+}
+
+type worker struct {
+	running bool
+	dirty   bool
+	backoff time.Duration
+	retryAt time.Time
+}
+
+// Errors returned to the UI.
+var (
+	ErrUnknownConv = errors.New("unknown conversation")
+	ErrNotMember   = errors.New("you are not a member of this group")
+	ErrNotAdmin    = errors.New("only group admins can do that")
+	ErrBadRequest  = errors.New("invalid request")
+)
+
+// New creates a service.
+func New(o Options) *Service {
+	if o.OnlineTimeout <= 0 {
+		o.OnlineTimeout = 17 * time.Second
+	}
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	return &Service{
+		cfg:      o.Config,
+		id:       o.Identity,
+		st:       o.Store,
+		blobs:    o.Blobs,
+		client:   o.Client,
+		p2pPort:  o.P2PPort,
+		timeout:  o.OnlineTimeout,
+		logf:     o.Logf,
+		Bus:      NewBus(),
+		ctx:      context.Background(),
+		notifier: nopNotifier{},
+		announce: func() {},
+		online:   map[string]time.Time{},
+		workers:  map[string]*worker{},
+	}
+}
+
+// SetNotifier installs the desktop notifier.
+func (s *Service) SetNotifier(n Notifier) {
+	s.mu.Lock()
+	s.notifier = n
+	s.mu.Unlock()
+	if total, err := s.st.UnreadTotal(); err == nil {
+		n.SetUnread(total)
+	}
+}
+
+// SetAnnouncer installs the function that triggers an immediate discovery announcement.
+func (s *Service) SetAnnouncer(f func()) {
+	s.mu.Lock()
+	s.announce = f
+	s.mu.Unlock()
+}
+
+// SelfID returns the local user's ID.
+func (s *Service) SelfID() string { return s.id.ID }
+
+// Run runs background maintenance (presence expiry, outbox retries) until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
+	presence := time.NewTicker(2 * time.Second)
+	defer presence.Stop()
+	sweep := time.NewTicker(10 * time.Second)
+	defer sweep.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-presence.C:
+			s.expirePresence()
+		case <-sweep.C:
+			if peers, err := s.st.OutboxPeers(); err == nil {
+				for _, p := range peers {
+					s.kick(p)
+				}
+			}
+		}
+	}
+}
+
+func (s *Service) notif() Notifier {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notifier
+}
+
+// nextTS returns a strictly increasing local timestamp in unix ms.
+func (s *Service) nextTS() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts := time.Now().UnixMilli()
+	if ts <= s.lastTS {
+		ts = s.lastTS + 1
+	}
+	s.lastTS = ts
+	return ts
+}
+
+// ---- presence ----
+
+// OnHello is called by discovery for every verified announcement.
+func (s *Service) OnHello(seen discovery.Seen) {
+	now := time.Now()
+	p := store.Peer{
+		ID: seen.ID, Name: cleanName(seen.Name, seen.ID), Key: seen.Key, Addr: seen.Addr, Port: seen.Port,
+		Host: limit(seen.Host, 64), OS: limit(seen.OS, 16), LastSeen: now.UnixMilli(),
+	}
+	old, err := s.st.Peer(p.ID)
+	if err != nil {
+		s.logf("store: %v", err)
+		return
+	}
+	changed := old == nil || old.Name != p.Name || old.Addr != p.Addr || old.Port != p.Port || old.Host != p.Host || old.Key != p.Key
+	s.mu.Lock()
+	_, wasOnline := s.online[p.ID]
+	s.online[p.ID] = now
+	if w := s.workers[p.ID]; w != nil && (!wasOnline || changed) {
+		w.backoff, w.retryAt = 0, time.Time{}
+	}
+	s.mu.Unlock()
+	if changed || !wasOnline || p.LastSeen-old.LastSeen > 30_000 {
+		if err := s.st.UpsertPeer(p); err != nil {
+			s.logf("store: %v", err)
+		}
+	}
+	if changed || !wasOnline {
+		if !wasOnline {
+			s.logf("peer online: %s (%s) at %s:%d", p.Name, p.ID[:8], p.Addr, p.Port)
+		}
+		s.publishPeer(p)
+		s.kick(p.ID)
+	}
+}
+
+// OnBye is called when a peer announces that it is shutting down.
+func (s *Service) OnBye(id string) {
+	s.mu.Lock()
+	_, was := s.online[id]
+	delete(s.online, id)
+	s.mu.Unlock()
+	if was {
+		if p, _ := s.st.Peer(id); p != nil {
+			s.logf("peer offline: %s (%s)", p.Name, id[:8])
+			s.publishPeer(*p)
+		}
+	}
+}
+
+func (s *Service) expirePresence() {
+	var gone []string
+	s.mu.Lock()
+	for id, t := range s.online {
+		if time.Since(t) > s.timeout {
+			delete(s.online, id)
+			gone = append(gone, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, id := range gone {
+		if p, _ := s.st.Peer(id); p != nil {
+			s.logf("peer timed out: %s (%s)", p.Name, id[:8])
+			s.publishPeer(*p)
+		}
+	}
+}
+
+// IsOnline reports whether a peer is currently online.
+func (s *Service) IsOnline(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.online[id]
+	return ok
+}
+
+func (s *Service) publishPeer(p store.Peer) {
+	s.Bus.Publish(Event{Type: "peer", Data: s.peerView(p)})
+}
+
+// ---- UI state & settings ----
+
+// SetUIState records whether the web UI is visible and which chat is open;
+// notifications for a chat the user is looking at are suppressed.
+func (s *Service) SetUIState(visible bool, conv string) {
+	s.mu.Lock()
+	s.ui = uiState{visible: visible, conv: conv, at: time.Now()}
+	s.mu.Unlock()
+}
+
+func (s *Service) uiWatching(conv string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ui.visible && s.ui.conv == conv && time.Since(s.ui.at) < 45*time.Second
+}
+
+// Me describes the local user.
+type Me struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Host          string   `json:"host"`
+	OS            string   `json:"os"`
+	Addrs         []string `json:"addrs"`
+	P2PPort       int      `json:"p2pPort"`
+	Version       string   `json:"version"`
+	Notifications bool     `json:"notifications"`
+	NotifyPreview bool     `json:"notifyPreview"`
+	MaxFileMB     int      `json:"maxFileMB"`
+}
+
+// Me returns information about the local user.
+func (s *Service) Me() Me {
+	c := s.cfg.Get()
+	host, _ := os.Hostname()
+	return Me{
+		ID: s.id.ID, Name: c.Name, Host: host, OS: runtime.GOOS, Addrs: discovery.LocalIPv4s(),
+		P2PPort: s.p2pPort, Version: Version, Notifications: c.Notifications, NotifyPreview: c.NotifyPreview,
+		MaxFileMB: c.MaxFileMB,
+	}
+}
+
+// Announcement returns the fields discovery puts in our announcements.
+func (s *Service) Announcement() discovery.Announcement {
+	host, _ := os.Hostname()
+	return discovery.Announcement{Name: s.cfg.Get().Name, Port: s.p2pPort, Host: limit(host, 64), OS: runtime.GOOS}
+}
+
+// SettingsUpdate is a partial update of user settings.
+type SettingsUpdate struct {
+	Name          *string `json:"name"`
+	Notifications *bool   `json:"notifications"`
+	NotifyPreview *bool   `json:"notifyPreview"`
+}
+
+// UpdateSettings applies a settings change.
+func (s *Service) UpdateSettings(u SettingsUpdate) (Me, error) {
+	var nameChanged bool
+	if u.Name != nil {
+		n := strings.TrimSpace(*u.Name)
+		if n == "" || utf8.RuneCountInString(n) > 64 {
+			return Me{}, ErrBadRequest
+		}
+		u.Name = &n
+	}
+	err := s.cfg.Update(func(c *config.Settings) {
+		if u.Name != nil && *u.Name != c.Name {
+			c.Name = *u.Name
+			nameChanged = true
+		}
+		if u.Notifications != nil {
+			c.Notifications = *u.Notifications
+		}
+		if u.NotifyPreview != nil {
+			c.NotifyPreview = *u.NotifyPreview
+		}
+	})
+	if err != nil {
+		return Me{}, err
+	}
+	if nameChanged {
+		s.mu.Lock()
+		f := s.announce
+		s.mu.Unlock()
+		f()
+	}
+	me := s.Me()
+	s.Bus.Publish(Event{Type: "me", Data: me})
+	return me, nil
+}
+
+// ---- views ----
+
+// PeerView is a peer as shown in the UI.
+type PeerView struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	OS       string `json:"os"`
+	Addr     string `json:"addr"`
+	Online   bool   `json:"online"`
+	LastSeen int64  `json:"lastSeen"`
+}
+
+func (s *Service) peerView(p store.Peer) PeerView {
+	return PeerView{ID: p.ID, Name: p.Name, Host: p.Host, OS: p.OS, Addr: p.Addr, Online: s.IsOnline(p.ID), LastSeen: p.LastSeen}
+}
+
+// Peers returns all known peers.
+func (s *Service) Peers() ([]PeerView, error) {
+	ps, err := s.st.Peers()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PeerView, 0, len(ps))
+	for _, p := range ps {
+		if p.ID != s.id.ID {
+			out = append(out, s.peerView(p))
+		}
+	}
+	return out, nil
+}
+
+// MemberView is a group member as shown in the UI.
+type MemberView struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Online bool   `json:"online"`
+	Admin  bool   `json:"admin"`
+	Me     bool   `json:"me"`
+}
+
+// GroupView is a group as shown in the UI.
+type GroupView struct {
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Members   []MemberView `json:"members"`
+	IsMember  bool         `json:"isMember"`
+	IsAdmin   bool         `json:"isAdmin"`
+	CreatedBy string       `json:"createdBy"`
+	CreatedAt int64        `json:"createdAt"`
+}
+
+func (s *Service) groupView(g *store.Group) *GroupView {
+	v := &GroupView{ID: g.ID, Name: g.Name, IsMember: g.HasMember(s.id.ID), IsAdmin: g.IsAdmin(s.id.ID) && g.HasMember(s.id.ID),
+		CreatedBy: g.CreatedBy, CreatedAt: g.CreatedAt}
+	for _, m := range g.Members {
+		v.Members = append(v.Members, MemberView{ID: m, Name: s.nameOf(m, false), Online: m == s.id.ID || s.IsOnline(m), Admin: g.IsAdmin(m), Me: m == s.id.ID})
+	}
+	return v
+}
+
+// MessageView is a message as shown in the UI.
+type MessageView struct {
+	store.Message
+	FromName string `json:"fromName"`
+	Mine     bool   `json:"mine"`
+	Status   string `json:"status,omitempty"` // sent | delivered (own messages)
+}
+
+func (s *Service) messageView(m store.Message) MessageView {
+	v := MessageView{Message: m, Mine: m.From == s.id.ID}
+	if m.Kind != KindSystem {
+		v.FromName = s.nameOf(m.From, false)
+	}
+	if v.Mine && m.Kind != KindSystem {
+		if m.Pending > 0 {
+			v.Status = "sent"
+		} else {
+			v.Status = "delivered"
+		}
+	}
+	return v
+}
+
+// ConvView is a conversation in the chat list.
+type ConvView struct {
+	ID     string       `json:"id"`
+	Kind   string       `json:"kind"` // dm | group
+	Title  string       `json:"title"`
+	Peer   *PeerView    `json:"peer,omitempty"`
+	Group  *GroupView   `json:"group,omitempty"`
+	Last   *MessageView `json:"last,omitempty"`
+	Unread int          `json:"unread"`
+}
+
+// Conversations returns every DM (one per known peer) and every group.
+func (s *Service) Conversations() ([]ConvView, error) {
+	peers, err := s.st.Peers()
+	if err != nil {
+		return nil, err
+	}
+	groups, err := s.st.Groups()
+	if err != nil {
+		return nil, err
+	}
+	stats, err := s.st.ConvStats()
+	if err != nil {
+		return nil, err
+	}
+	var out []ConvView
+	add := func(v ConvView) {
+		if st := stats[v.ID]; st != nil {
+			v.Unread = st.Unread
+			if st.Last != nil {
+				mv := s.messageView(*st.Last)
+				v.Last = &mv
+			}
+		}
+		out = append(out, v)
+	}
+	for _, p := range peers {
+		if p.ID == s.id.ID {
+			continue
+		}
+		pv := s.peerView(p)
+		add(ConvView{ID: DMConv(p.ID), Kind: "dm", Title: p.Name, Peer: &pv})
+	}
+	for i := range groups {
+		g := &groups[i]
+		add(ConvView{ID: GroupConv(g.ID), Kind: "group", Title: g.Name, Group: s.groupView(g)})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		at, bt := int64(0), int64(0)
+		if a.Last != nil {
+			at = a.Last.TS
+		}
+		if b.Last != nil {
+			bt = b.Last.TS
+		}
+		if at != bt {
+			return at > bt
+		}
+		ao, bo := a.Peer != nil && a.Peer.Online, b.Peer != nil && b.Peer.Online
+		if ao != bo {
+			return ao
+		}
+		return strings.ToLower(a.Title) < strings.ToLower(b.Title)
+	})
+	return out, nil
+}
+
+// Conversation returns one conversation.
+func (s *Service) Conversation(conv string) (*ConvView, error) {
+	all, err := s.Conversations()
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if all[i].ID == conv {
+			return &all[i], nil
+		}
+	}
+	return nil, ErrUnknownConv
+}
+
+// Messages returns a page of messages for the UI.
+func (s *Service) Messages(conv string, before int64, limit int) ([]MessageView, error) {
+	ms, err := s.st.Messages(conv, before, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MessageView, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, s.messageView(m))
+	}
+	return out, nil
+}
+
+// MarkRead marks a conversation as read.
+func (s *Service) MarkRead(conv string) error {
+	n, err := s.st.MarkRead(conv)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		s.publishUnread()
+	}
+	return nil
+}
+
+func (s *Service) publishUnread() {
+	total, err := s.st.UnreadTotal()
+	if err != nil {
+		return
+	}
+	s.Bus.Publish(Event{Type: "unread", Data: map[string]int{"total": total}})
+	s.notif().SetUnread(total)
+}
+
+// nameOf returns a display name for a user ID. With you=true the local user
+// is called "You".
+func (s *Service) nameOf(id string, you bool) string {
+	if id == s.id.ID {
+		if you {
+			return "You"
+		}
+		return s.cfg.Get().Name
+	}
+	if p, _ := s.st.Peer(id); p != nil && p.Name != "" {
+		return p.Name
+	}
+	if len(id) >= 6 {
+		return "User " + id[:6]
+	}
+	return "Unknown"
+}
+
+// ---- helpers ----
+
+// Conversation ID helpers.
+func DMConv(peer string) string  { return "dm:" + peer }
+func GroupConv(id string) string { return "g:" + id }
+
+func parseConv(conv string) (kind, id string, ok bool) {
+	switch {
+	case strings.HasPrefix(conv, "dm:"):
+		kind, id = "dm", conv[3:]
+	case strings.HasPrefix(conv, "g:"):
+		kind, id = "group", conv[2:]
+	default:
+		return "", "", false
+	}
+	return kind, id, identity.ValidID(id)
+}
+
+func cleanName(n, id string) string {
+	n = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, n))
+	n = limit(n, 64)
+	if n == "" {
+		return "User " + id[:6]
+	}
+	return n
+}
+
+func limit(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:max])
+}

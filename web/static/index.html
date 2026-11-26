@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>V-Chat</title>
+<link rel="icon" id="favicon" type="image/png" href="/favicon.png">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="app" class="app">
+  <aside class="sidebar" aria-label="Chats">
+    <header class="side-head">
+      <button id="me-btn" class="me" type="button" title="Profile and settings">
+        <span class="avatar" id="me-avatar"></span>
+        <span class="me-text">
+          <span id="me-name" class="me-name">…</span>
+          <span id="me-sub" class="me-sub">Connecting…</span>
+        </span>
+      </button>
+      <button id="new-group" class="icon-btn" type="button" title="New group" aria-label="New group">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 2c-2.7 0-6 1.3-6 3.5V19h9v-2.5c0-1 .4-1.9 1.1-2.6A9.6 9.6 0 0 0 8 13Zm8 0c-.4 0-.8 0-1.3.1 1 .8 1.3 1.8 1.3 2.9V19h3v-2h2v-2h-2v-2h-2.2Z"/></svg>
+      </button>
+    </header>
+    <div class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4a6 6 0 1 0 3.7 10.7l4.8 4.8 1.4-1.4-4.8-4.8A6 6 0 0 0 10 4Zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>
+      <input id="search" type="search" placeholder="Search people and groups" autocomplete="off" aria-label="Search">
+    </div>
+    <nav id="conv-list" class="conv-list"></nav>
+    <footer class="side-foot" id="lan-status"></footer>
+  </aside>
+
+  <main class="chat" id="chat">
+    <div class="empty" id="empty">
+      <img src="/logo.png" alt="" width="64" height="64">
+      <h1>V-Chat</h1>
+      <p>Chat with people on your local network.<br>Pick someone on the left to start.</p>
+      <p class="hint" id="empty-hint"></p>
+    </div>
+
+    <section class="chat-view hidden" id="chat-view" aria-live="polite">
+      <header class="chat-head">
+        <button class="icon-btn back" id="back" type="button" aria-label="Back to chats">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>
+        </button>
+        <span class="avatar" id="chat-avatar"></span>
+        <button class="chat-title" id="chat-title" type="button">
+          <span id="chat-name" class="chat-name"></span>
+          <span id="chat-sub" class="sub"></span>
+        </button>
+        <button class="icon-btn" id="chat-info" type="button" title="Group info" aria-label="Group info">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z"/></svg>
+        </button>
+      </header>
+      <div class="messages" id="messages" tabindex="0"></div>
+      <div class="notice hidden" id="composer-notice"></div>
+      <form class="composer" id="composer" autocomplete="off">
+        <button type="button" class="icon-btn" id="attach" title="Send a file or photo" aria-label="Attach file">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5Z"/></svg>
+        </button>
+        <input type="file" id="file-input" multiple hidden>
+        <textarea id="input" rows="1" placeholder="Type a message" aria-label="Message"></textarea>
+        <button type="submit" class="send" id="send" title="Send (Enter)" aria-label="Send">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12.6 2-12.6 2z"/></svg>
+        </button>
+      </form>
+      <div class="drop hidden" id="drop"><div>Drop files to send</div></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlg-group" class="dlg">
+  <form method="dialog" id="group-form">
+    <h2>New group</h2>
+    <label class="field">Group name
+      <input id="group-name" maxlength="64" required placeholder="e.g. Sales team">
+    </label>
+    <div class="field">Members
+      <input id="group-filter" type="search" placeholder="Filter people" aria-label="Filter people">
+      <div id="group-people" class="people"></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="group-create">Create group</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-info" class="dlg">
+  <div>
+    <h2 id="info-title">Group info</h2>
+    <div class="field" id="info-rename">
+      <span>Group name</span>
+      <div class="row"><input id="info-name" maxlength="64"><button type="button" class="btn" id="info-save">Rename</button></div>
+    </div>
+    <div class="field"><span id="info-count">Members</span><div id="info-members" class="people"></div></div>
+    <div class="field" id="info-add-wrap">
+      <span>Add people</span>
+      <div id="info-add" class="people"></div>
+      <button type="button" class="btn" id="info-add-btn">Add selected</button>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn danger" id="info-leave">Leave group</button>
+      <button type="button" class="btn primary" data-close>Done</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="dlg-settings" class="dlg">
+  <form method="dialog" id="settings-form">
+    <h2>Profile and settings</h2>
+    <label class="field">Your name (shown to others)
+      <input id="set-name" maxlength="64" required>
+    </label>
+    <label class="check"><input type="checkbox" id="set-notify"> Show pop-up notifications for new messages</label>
+    <label class="check"><input type="checkbox" id="set-preview"> Show message text in notifications</label>
+    <dl class="about" id="about"></dl>
+    <div class="actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="lightbox" class="lightbox hidden" role="dialog" aria-label="Photo">
+  <img id="lightbox-img" alt="">
+  <a id="lightbox-dl" class="btn" download>Download</a>
+</div>
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+<div id="locked" class="locked hidden">
+  <div>
+    <img src="/logo.png" alt="" width="64" height="64">
+    <h1>V-Chat is running</h1>
+    <p>This browser window is not signed in. Open V-Chat from its tray icon,<br>or start V-Chat again to open a signed-in window.</p>
+  </div>
+</div>
+</body>
+</html>

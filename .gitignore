@@ -1,0 +1,5 @@
+/dist/
+/vchat
+*.exe
+*.test
+*.out

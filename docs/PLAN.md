@@ -1,0 +1,209 @@
+# V-Chat — Project Plan
+
+A small, serverless chat application for an internal LAN, in the spirit of Viber or
+WhatsApp: direct messages, group chats, file and photo sharing, and a tray icon that
+pops up a notification when a new message arrives.
+
+## 1. Requirements
+
+| # | Requirement | How V-Chat meets it |
+|---|-------------|---------------------|
+| R1 | Runs only on the internal LAN | No cloud, no central server, no internet access needed (all web assets are embedded). The peer-to-peer listener rejects requests from non-private IP addresses by default. The web UI binds to `127.0.0.1` only. |
+| R2 | Users discover each other automatically | Every running client announces itself every 5 s on UDP (multicast `239.255.77.77` and subnet broadcast, port `47802`). Announcements are signed, so nobody can impersonate another user. |
+| R3 | Tray icon with pop-up notifications for new messages | Native tray icon (Windows, Linux, macOS) with an unread badge, an "Open V-Chat" item, "Mute notifications" and "Quit". New messages raise a native desktop notification unless the chat is already open and focused. |
+| R4 | Groups, files and photos | Any user can create a group. Admins can rename it and add or remove members, and anyone can leave. Files and photos (drag-drop, paste or attach) are sent peer to peer. Photos show inline. |
+| R5 | Web-page UI; native part only for notifications | The chat UI is a web page served by the local agent and opened in the default browser (or an Edge or Chrome "app window"). The native part is only the tray icon and notifications. |
+
+## 2. Architecture
+
+```
+          PC of Alice                                           PC of Bob
+┌───────────────────────────────────┐                ┌───────────────────────────┐
+│ Browser  http://127.0.0.1:47800   │                │ Browser                   │
+│     ▲ REST + Server-Sent Events   │                │     ▲                     │
+│ ┌───┴───────────────────────────┐ │   UDP 47802    │ ┌───┴───────────────────┐ │
+│ │  vchat (single Go binary)     │◄┼── discovery ──►┼─│  vchat                │ │
+│ │  • UI server  (localhost)     │ │                │ │                       │ │
+│ │  • P2P server (LAN :47801)    │◄┼── HTTP P2P ───►┼─│                       │ │
+│ │  • Discovery  (UDP :47802)    │ │ (signed msgs,  │ │                       │ │
+│ │  • SQLite store + blob store  │ │  file blobs)   │ │                       │ │
+│ │  • Outbox (store-and-forward) │ │                │ │                       │ │
+│ │  • Tray icon + notifications  │ │                │ │                       │ │
+│ └───────────────────────────────┘ │                │ └───────────────────────┘ │
+└───────────────────────────────────┘                └───────────────────────────┘
+```
+
+Each user runs one `vchat` process, which is the whole app. There is nothing to
+install or administer on a server.
+
+### 2.1 Technology choices
+
+| Concern | Choice | Why |
+|---------|--------|-----|
+| Agent language | **Go** | One static binary per OS, easy cross-compilation, good networking in the standard library. |
+| Tray | `fyne.io/systray` | Pure Go on Windows and Linux (DBus StatusNotifierItem); cgo on macOS. |
+| Notifications | `github.com/gen2brain/beeep` | Native toasts on Windows 10/11, DBus on Linux, Notification Center on macOS. |
+| Storage | SQLite via `modernc.org/sqlite` | Pure Go, so no C toolchain is needed to cross-compile for Windows. Uses WAL mode. |
+| UI | Vanilla HTML, CSS and JS (ES modules), embedded with `go:embed` | No build step, no CDN, works fully offline. |
+| UI ↔ agent | REST and Server-Sent Events | SSE needs no extra library and fits one-way live updates. |
+| Agent ↔ agent | HTTP/1.1 with Ed25519-signed requests | Easy to debug, streams large files well, works through any switch. |
+
+### 2.2 Identity and trust
+
+* On first start each agent generates an **Ed25519 key pair**, stored as `identity.key`.
+* **User ID** = the first 16 bytes of `SHA-256(public key)`, written as 32 hex characters.
+* Discovery announcements are signed. A receiver checks that `id == H(key)` and that the
+  signature is valid.
+* Every P2P request carries `X-VChat-Id`, `X-VChat-Key`, `X-VChat-To` and `X-VChat-Sig` headers.
+  The signature covers `method, path, recipient id, SHA-256(body)`. A message is accepted
+  only if the signer is the claimed sender and the receiver is the intended recipient.
+  `X-VChat-To` also catches stale IP addresses (HTTP 421 → retry later).
+* Replays are harmless: message IDs are de-duplicated, and group updates are versioned.
+
+### 2.3 Discovery protocol (UDP, port 47802)
+
+```json
+{"app":"vchat","v":1,"t":"hello","id":"…","name":"Alice","key":"<b64 pubkey>",
+ "port":47801,"host":"ALICE-PC","os":"windows","ts":1732650000000,"sig":"<b64>"}
+```
+
+* A `hello` is sent every **5 s**, and immediately at start-up and on a name change. It goes to:
+  multicast `239.255.77.77:47802` on every interface, every subnet's directed broadcast,
+  and any statically configured peers (for routed or VLAN setups).
+* When a node sees a new peer, it sends that peer a unicast `hello` straight away, so
+  discovery takes well under a second.
+* `bye` is sent on clean shutdown, so the peer shows as offline at once.
+* A peer is shown **offline** after 17 s without a `hello`.
+* The peer's address is the UDP source IP. Its P2P port comes from the announcement.
+
+### 2.4 Messaging protocol (HTTP, port 47801)
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET  /p2p/v1/hello` | Liveness and identity probe (unauthenticated). |
+| `POST /p2p/v1/inbox` | Deliver an *envelope* (`msg` or `group`). |
+| `HEAD /p2p/v1/blobs/{sha256}` | Ask whether the recipient already has a file. |
+| `PUT  /p2p/v1/blobs/{sha256}` | Upload a file. The receiver re-hashes it while streaming. |
+
+Envelope:
+
+```json
+{"type":"msg","name":"Alice",
+ "msg":{"id":"…","group":"<optional group id>","sentAt":1732650000000,
+        "kind":"text|file","text":"hi","file":{"hash":"…","name":"a.jpg","size":1234,"mime":"image/jpeg"}}}
+```
+
+**Store-and-forward outbox.** Each message is written once to `messages` and once per
+recipient to `outbox`. A worker for each peer drains that peer's queue in order (FIFO)
+while the peer is online, with exponential back-off (2 s → 60 s). A message to an
+offline peer is delivered automatically when they come back. If the message carries a
+file, the blob is pushed first, then the envelope. Ticks in the UI:
+✓ = stored and queued, ✓✓ = delivered to every recipient.
+
+### 2.5 Groups
+
+* Group state is `{id, name, members[], admins[], version, createdBy, updatedBy, updatedAt}`.
+* Every change (create, rename, add, remove, leave) bumps `version`. The **full state** is
+  sent to every old and new member through the same FIFO outbox, so it always arrives
+  before any message that depends on it.
+* Accept rules: unknown group → the sender must be an admin and I must be a member.
+  Known group → a higher version wins, and ties break on `(updatedAt, updatedBy)`. The
+  sender must be an admin, unless the only change is that the sender left.
+* If the last admin leaves, the first remaining member becomes admin. Every node
+  applies the same deterministic rule.
+* Group messages fan out from the sender to every member. Members who join later do not
+  receive earlier history.
+
+### 2.6 Local web UI security
+
+* It binds only to `127.0.0.1`, so other LAN hosts cannot reach it.
+* Access requires a per-install token. The tray opens `/auth?t=<token>`, which sets an
+  `HttpOnly; SameSite=Strict` cookie.
+* Mutating requests must carry an `X-VChat: 1` header, which blocks CSRF from other websites.
+* A `Host` header check blocks DNS rebinding.
+* Received files are served with `Content-Security-Policy: sandbox` and `nosniff`. Only
+  safe image, audio and video types are shown inline; everything else is a download.
+  This stops a malicious `.html` or `.svg` file from running script on the UI origin.
+* All message text is rendered with `textContent`, so there is no HTML injection.
+
+### 2.7 Data on disk
+
+The default data directory is `%APPDATA%\V-Chat`, `~/.config/V-Chat` or
+`~/Library/Application Support/V-Chat`.
+
+```
+config.json     display name, ports, notification settings, UI token
+identity.key    Ed25519 seed (0600)
+vchat.db        SQLite: peers, groups, messages, outbox, kv
+blobs/ab/…      content-addressed files (sha256)
+vchat.log       log file
+icon.png        generated icon used for notifications
+```
+
+### 2.8 Ports
+
+| Port | Proto | Bind | Purpose |
+|------|-------|------|---------|
+| 47800 | TCP | 127.0.0.1 | Web UI (falls back to a random port if taken) |
+| 47801 | TCP | 0.0.0.0 | Peer-to-peer messages and files (firewall: allow on private networks) |
+| 47802 | UDP | 0.0.0.0 | Discovery (multicast and broadcast) |
+
+## 3. Source layout
+
+```
+cmd/vchat/            main: flags, wiring, single-instance check, tray or headless loop
+internal/config/      config.json load/save, defaults
+internal/identity/    Ed25519 identity, sign/verify, id derivation
+internal/discovery/   UDP multicast/broadcast announcer and listener
+internal/p2p/         signed HTTP client and server for envelopes and blobs
+internal/store/       SQLite schema and queries
+internal/core/        the service: send/receive, groups, outbox, presence, events
+internal/api/         localhost UI server: REST, SSE, files, auth
+internal/tray/        systray and notifications (stub when unavailable)
+internal/icon/        app icon drawn in code (PNG and ICO), including the unread badge
+web/static/           index.html, app.js, style.css (embedded)
+docs/                 this plan
+```
+
+## 4. Milestones
+
+### M1 — MVP (this first development pass)
+- [x] Plan and architecture
+- [x] Identity, config, SQLite store, blob store
+- [x] LAN discovery (multicast, broadcast and static peers) with signed announcements
+- [x] Signed P2P transport and store-and-forward outbox
+- [x] One-to-one chat, ✓ / ✓✓ delivery ticks
+- [x] Groups: create, rename, add/remove members, leave, system messages
+- [x] File and photo sharing (attach, drag-drop, paste), inline images, lightbox
+- [x] Web UI: chat list, search, online presence, unread badges, dark mode
+- [x] Tray icon with unread badge and menu, native notifications, mute toggle
+- [x] Single-instance handling (a second launch opens the UI of the running one)
+- [x] Unit and integration tests, CI build for Linux, Windows and macOS
+
+### M2 — Polish
+- [ ] Read receipts (blue ticks) and typing indicators
+- [ ] Clicking a notification opens the right chat (Windows toast activation)
+- [ ] Start with the OS (Windows Run key, XDG autostart, LaunchAgent) from a tray toggle
+- [ ] Windows installer (MSI or Inno Setup) with a firewall rule and embedded `.exe` icon
+- [ ] Message reply, edit and delete; emoji reactions
+- [ ] Image thumbnails generated on the sender side; upload progress bar
+- [ ] Avatars (profile picture shared through discovery)
+
+### M3 — Hardening
+- [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
+- [ ] Encrypt the local database at rest (optional)
+- [ ] Outbox expiry, and a UI for messages that are still undelivered
+- [ ] Rate limits and size quotas per peer
+- [ ] Group history sync for new members (optional)
+
+## 5. Testing strategy
+
+* **Unit tests:** identity sign/verify, announcement verification, store queries, icon encoding.
+* **Integration tests** (`internal/core`): three in-process agents on loopback exercising
+  direct messages, offline queueing and later delivery, group lifecycle, file transfer,
+  and rejection of forged senders.
+* **UI server tests** (`internal/api`): token/cookie auth, CSRF header, Host check, CSP.
+* **End-to-end check** (`scripts/e2e/run.sh`): three real `vchat` processes on one machine
+  discover each other over UDP. Playwright then drives their web UIs through direct messages,
+  groups, photo and file sharing, member removal, renaming, dark mode and the narrow
+  layout, and fails on any JavaScript error.

@@ -1,0 +1,304 @@
+// Package p2p implements the signed HTTP transport between V-Chat agents.
+//
+// Every request carries the sender's ID and public key, the intended
+// recipient's ID and an Ed25519 signature over
+// "method, path, recipient, sha256(body)". The receiver rejects requests that
+// are not addressed to it or whose signature does not verify.
+package p2p
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/Jeffiston/V-Chat/internal/identity"
+)
+
+// Request headers.
+const (
+	HeaderID  = "X-Vchat-Id"
+	HeaderKey = "X-Vchat-Key"
+	HeaderTo  = "X-Vchat-To"
+	HeaderSig = "X-Vchat-Sig"
+)
+
+// MaxEnvelope is the maximum size of a JSON envelope.
+const MaxEnvelope = 1 << 20
+
+// Paths.
+const (
+	PathHello = "/p2p/v1/hello"
+	PathInbox = "/p2p/v1/inbox"
+	PathBlobs = "/p2p/v1/blobs/"
+)
+
+// ErrMisdirected means the peer at that address is not the intended recipient
+// (its IP changed); the caller should retry after rediscovery.
+var ErrMisdirected = errors.New("misdirected: peer address belongs to someone else")
+
+// ErrRejected means the receiver permanently refused the request (4xx); the
+// item must not be retried.
+var ErrRejected = errors.New("rejected by peer")
+
+// ErrRetryLater is returned when the receiver asks for a later retry
+// (e.g. it does not have an attachment yet).
+var ErrRetryLater = errors.New("receiver asked to retry later")
+
+func signingBytes(method, path, to, bodyHash string) []byte {
+	return []byte("vchat-p2p\n" + method + "\n" + path + "\n" + to + "\n" + bodyHash)
+}
+
+// HashHex returns the hex SHA-256 of b.
+func HashHex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// ValidHash reports whether s is a hex SHA-256.
+func ValidHash(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+// Sender is the authenticated origin of a request.
+type Sender struct {
+	ID   string
+	Key  string
+	Addr string
+}
+
+// Handler is implemented by the core service.
+type Handler interface {
+	// HandleEnvelope processes a delivered envelope. Returning ErrRetryLater
+	// makes the sender retry; other errors are reported as 400.
+	HandleEnvelope(from Sender, body []byte) error
+	HasBlob(hash string) bool
+	// StoreBlob stores the stream as the blob with the given hash; it must
+	// verify the content hash.
+	StoreBlob(from Sender, hash string, r io.Reader) error
+}
+
+// Server serves the peer-to-peer API.
+type Server struct {
+	id      *identity.Identity
+	h       Handler
+	allowed func(net.IP) bool
+	maxBlob int64
+	logf    func(string, ...any)
+}
+
+// NewServer creates the P2P HTTP handler.
+func NewServer(id *identity.Identity, h Handler, allowed func(net.IP) bool, maxBlob int64, logf func(string, ...any)) *Server {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &Server{id: id, h: h, allowed: allowed, maxBlob: maxBlob, logf: logf}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	if s.allowed != nil && !s.allowed(ip) {
+		http.Error(w, "forbidden: not a LAN address", http.StatusForbidden)
+		return
+	}
+	switch {
+	case r.URL.Path == PathHello && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"app": "vchat", "id": s.id.ID, "key": s.id.PubString()})
+	case r.URL.Path == PathInbox && r.Method == http.MethodPost:
+		s.inbox(w, r, host)
+	case len(r.URL.Path) > len(PathBlobs) && r.URL.Path[:len(PathBlobs)] == PathBlobs:
+		s.blob(w, r, host, r.URL.Path[len(PathBlobs):])
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) verify(r *http.Request, bodyHash string) (Sender, int, error) {
+	id, key, to, sig := r.Header.Get(HeaderID), r.Header.Get(HeaderKey), r.Header.Get(HeaderTo), r.Header.Get(HeaderSig)
+	if to != s.id.ID {
+		return Sender{}, http.StatusMisdirectedRequest, ErrMisdirected
+	}
+	pub, err := identity.ParseKey(id, key)
+	if err != nil {
+		return Sender{}, http.StatusUnauthorized, err
+	}
+	if !identity.Verify(pub, signingBytes(r.Method, r.URL.Path, to, bodyHash), sig) {
+		return Sender{}, http.StatusUnauthorized, errors.New("bad signature")
+	}
+	return Sender{ID: id, Key: key}, 0, nil
+}
+
+func (s *Server) inbox(w http.ResponseWriter, r *http.Request, host string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxEnvelope+1))
+	if err != nil || len(body) > MaxEnvelope {
+		http.Error(w, "envelope too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	from, code, err := s.verify(r, HashHex(body))
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
+	from.Addr = host
+	if err := s.h.HandleEnvelope(from, body); err != nil {
+		if errors.Is(err, ErrRetryLater) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		s.logf("p2p: envelope from %s rejected: %v", from.ID, err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) blob(w http.ResponseWriter, r *http.Request, host, hash string) {
+	if !ValidHash(hash) {
+		http.Error(w, "bad hash", http.StatusBadRequest)
+		return
+	}
+	// For blobs the signed body hash is the content hash in the URL; the
+	// content itself is re-hashed while streaming.
+	signedHash := hash
+	if r.Method == http.MethodHead {
+		signedHash = ""
+	}
+	from, code, err := s.verify(r, signedHash)
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
+	from.Addr = host
+	switch r.Method {
+	case http.MethodHead:
+		if s.h.HasBlob(hash) {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	case http.MethodPut:
+		if r.ContentLength > s.maxBlob {
+			http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if s.h.HasBlob(hash) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if err := s.h.StoreBlob(from, hash, io.LimitReader(r.Body, s.maxBlob+1)); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// Client sends signed requests to peers.
+type Client struct {
+	id *identity.Identity
+	hc *http.Client
+}
+
+// NewClient creates a client. LAN traffic never goes through an HTTP proxy.
+func NewClient(id *identity.Identity) *Client {
+	tr := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+		MaxIdleConnsPerHost:   2,
+	}
+	return &Client{id: id, hc: &http.Client{Transport: tr}}
+}
+
+func (c *Client) do(ctx context.Context, method, addr string, port int, to, path string, body io.Reader, size int64, bodyHash string) (*http.Response, error) {
+	u := "http://" + net.JoinHostPort(addr, strconv.Itoa(port)) + path
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return nil, err
+	}
+	if size >= 0 && body != nil {
+		req.ContentLength = size
+	}
+	req.Header.Set(HeaderID, c.id.ID)
+	req.Header.Set(HeaderKey, c.id.PubString())
+	req.Header.Set(HeaderTo, to)
+	req.Header.Set(HeaderSig, c.id.Sign(signingBytes(method, path, to, bodyHash)))
+	return c.hc.Do(req)
+}
+
+func statusErr(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusMisdirectedRequest:
+		return ErrMisdirected
+	case http.StatusServiceUnavailable:
+		return ErrRetryLater
+	}
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		return fmt.Errorf("%w: %s: %s", ErrRejected, resp.Status, bytes.TrimSpace(msg))
+	}
+	return fmt.Errorf("peer returned %s: %s", resp.Status, bytes.TrimSpace(msg))
+}
+
+// PostEnvelope delivers a JSON envelope to the peer's inbox.
+func (c *Client) PostEnvelope(ctx context.Context, addr string, port int, to string, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := c.do(ctx, http.MethodPost, addr, port, to, PathInbox, bytes.NewReader(body), int64(len(body)), HashHex(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return statusErr(resp)
+	}
+	return nil
+}
+
+// HasBlob asks the peer whether it already has the blob.
+func (c *Client) HasBlob(ctx context.Context, addr string, port int, to, hash string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	resp, err := c.do(ctx, http.MethodHead, addr, port, to, PathBlobs+hash, nil, 0, "")
+	if err != nil {
+		return false, err
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, statusErr(resp)
+}
+
+// PutBlob uploads a blob to the peer.
+func (c *Client) PutBlob(ctx context.Context, addr string, port int, to, hash string, r io.Reader, size int64) error {
+	resp, err := c.do(ctx, http.MethodPut, addr, port, to, PathBlobs+hash, r, size, hash)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return statusErr(resp)
+	}
+	return nil
+}

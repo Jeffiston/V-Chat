@@ -1,0 +1,455 @@
+// Package store persists peers, groups, messages and the delivery outbox in SQLite.
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"time"
+
+	_ "modernc.org/sqlite" // pure-Go SQLite driver
+)
+
+// Peer is a known LAN user.
+type Peer struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Key      string `json:"key"`
+	Addr     string `json:"addr"`
+	Port     int    `json:"port"`
+	Host     string `json:"host"`
+	OS       string `json:"os"`
+	LastSeen int64  `json:"lastSeen"`
+}
+
+// Group is the replicated state of a group chat.
+type Group struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Members   []string `json:"members"`
+	Admins    []string `json:"admins"`
+	Version   int64    `json:"version"`
+	CreatedBy string   `json:"createdBy"`
+	CreatedAt int64    `json:"createdAt"`
+	UpdatedBy string   `json:"updatedBy"`
+	UpdatedAt int64    `json:"updatedAt"`
+}
+
+// HasMember reports whether id is a member of the group.
+func (g *Group) HasMember(id string) bool { return contains(g.Members, id) }
+
+// IsAdmin reports whether id is an admin of the group.
+func (g *Group) IsAdmin(id string) bool { return contains(g.Admins, id) }
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// FileMeta describes an attachment stored in the blob store.
+type FileMeta struct {
+	Hash string `json:"hash"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	Mime string `json:"mime"`
+}
+
+// Message is a chat message (or system notice) in a conversation.
+type Message struct {
+	ID      string    `json:"id"`
+	Conv    string    `json:"conv"`
+	From    string    `json:"from"`
+	TS      int64     `json:"ts"`     // local ordering time, unix ms
+	SentAt  int64     `json:"sentAt"` // sender's clock, unix ms
+	Kind    string    `json:"kind"`   // text | file | system
+	Text    string    `json:"text"`
+	File    *FileMeta `json:"file,omitempty"`
+	Pending int       `json:"-"` // outgoing: recipients not yet delivered
+	Read    bool      `json:"read"`
+}
+
+// OutboxItem is one pending delivery of a payload to a peer.
+type OutboxItem struct {
+	Seq      int64
+	Peer     string
+	Ref      string // message id, or "" for group updates
+	Payload  []byte
+	Attempts int
+}
+
+// ConvStat summarizes a conversation for the chat list.
+type ConvStat struct {
+	Last   *Message
+	Unread int
+}
+
+// Store is the SQLite-backed persistence layer.
+type Store struct {
+	db *sql.DB
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS peers(
+	id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', key TEXT NOT NULL DEFAULT '',
+	addr TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 0,
+	host TEXT NOT NULL DEFAULT '', os TEXT NOT NULL DEFAULT '', last_seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS groups(
+	id TEXT PRIMARY KEY, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages(
+	id TEXT PRIMARY KEY, conv TEXT NOT NULL, sender TEXT NOT NULL,
+	ts INTEGER NOT NULL, sent_at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL DEFAULT '',
+	file_hash TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL DEFAULT '',
+	file_size INTEGER NOT NULL DEFAULT 0, file_mime TEXT NOT NULL DEFAULT '',
+	pending INTEGER NOT NULL DEFAULT 0, read INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conv, ts);
+CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(read) WHERE read = 0;
+CREATE INDEX IF NOT EXISTS idx_messages_file ON messages(file_hash) WHERE file_hash <> '';
+CREATE TABLE IF NOT EXISTS outbox(
+	seq INTEGER PRIMARY KEY AUTOINCREMENT, peer TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '',
+	payload BLOB NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_peer ON outbox(peer, seq);
+`
+
+// Open opens (or creates) the database at path.
+func Open(path string) (*Store, error) {
+	q := url.Values{}
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "synchronous(NORMAL)")
+	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // SQLite: serialize writers, avoid SQLITE_BUSY
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init schema: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// ---- peers ----
+
+// UpsertPeer inserts or updates a peer.
+func (s *Store) UpsertPeer(p Peer) error {
+	_, err := s.db.Exec(`INSERT INTO peers(id,name,key,addr,port,host,os,last_seen) VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, key=excluded.key, addr=excluded.addr,
+		port=excluded.port, host=excluded.host, os=excluded.os, last_seen=excluded.last_seen`,
+		p.ID, p.Name, p.Key, p.Addr, p.Port, p.Host, p.OS, p.LastSeen)
+	return err
+}
+
+// Peer returns the peer with id, or nil if unknown.
+func (s *Store) Peer(id string) (*Peer, error) {
+	var p Peer
+	err := s.db.QueryRow(`SELECT id,name,key,addr,port,host,os,last_seen FROM peers WHERE id=?`, id).
+		Scan(&p.ID, &p.Name, &p.Key, &p.Addr, &p.Port, &p.Host, &p.OS, &p.LastSeen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// Peers returns all known peers.
+func (s *Store) Peers() ([]Peer, error) {
+	rows, err := s.db.Query(`SELECT id,name,key,addr,port,host,os,last_seen FROM peers ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Peer
+	for rows.Next() {
+		var p Peer
+		if err := rows.Scan(&p.ID, &p.Name, &p.Key, &p.Addr, &p.Port, &p.Host, &p.OS, &p.LastSeen); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ---- groups ----
+
+// PutGroup stores the group state.
+func (s *Store) PutGroup(g Group) error {
+	data, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO groups(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, g.ID, string(data))
+	return err
+}
+
+// Group returns the group with id, or nil if unknown.
+func (s *Store) Group(id string) (*Group, error) {
+	var data string
+	err := s.db.QueryRow(`SELECT data FROM groups WHERE id=?`, id).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var g Group
+	if err := json.Unmarshal([]byte(data), &g); err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+// Groups returns all known groups.
+func (s *Store) Groups() ([]Group, error) {
+	rows, err := s.db.Query(`SELECT data FROM groups`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Group
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		var g Group
+		if err := json.Unmarshal([]byte(data), &g); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// ---- messages ----
+
+const msgCols = `id,conv,sender,ts,sent_at,kind,text,file_hash,file_name,file_size,file_mime,pending,read`
+
+type scanner interface{ Scan(...any) error }
+
+func scanMessage(r scanner) (*Message, error) {
+	var m Message
+	var fh, fn, fm string
+	var fs int64
+	var read int
+	if err := r.Scan(&m.ID, &m.Conv, &m.From, &m.TS, &m.SentAt, &m.Kind, &m.Text, &fh, &fn, &fs, &fm, &m.Pending, &read); err != nil {
+		return nil, err
+	}
+	if fh != "" {
+		m.File = &FileMeta{Hash: fh, Name: fn, Size: fs, Mime: fm}
+	}
+	m.Read = read != 0
+	return &m, nil
+}
+
+// InsertMessage stores m. It returns false (and no error) if a message with
+// the same ID already exists.
+func (s *Store) InsertMessage(m *Message) (bool, error) {
+	var fh, fn, fm string
+	var fs int64
+	if m.File != nil {
+		fh, fn, fs, fm = m.File.Hash, m.File.Name, m.File.Size, m.File.Mime
+	}
+	read := 0
+	if m.Read {
+		read = 1
+	}
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Conv, m.From, m.TS, m.SentAt, m.Kind, m.Text, fh, fn, fs, fm, m.Pending, read)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// Message returns the message with id, or nil.
+func (s *Store) Message(id string) (*Message, error) {
+	m, err := scanMessage(s.db.QueryRow(`SELECT `+msgCols+` FROM messages WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return m, err
+}
+
+// Messages returns up to limit messages of conv older than before (unix ms;
+// 0 = newest), in chronological order.
+func (s *Store) Messages(conv string, before int64, limit int) ([]Message, error) {
+	if before <= 0 {
+		before = 1<<62 - 1
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT `+msgCols+` FROM messages WHERE conv=? AND ts<? ORDER BY ts DESC, id DESC LIMIT ?`, conv, before, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
+}
+
+// DecPending marks one more recipient of message id as delivered and returns
+// the remaining count.
+func (s *Store) DecPending(id string) (int, error) {
+	if _, err := s.db.Exec(`UPDATE messages SET pending = pending - 1 WHERE id=? AND pending > 0`, id); err != nil {
+		return 0, err
+	}
+	var n int
+	err := s.db.QueryRow(`SELECT pending FROM messages WHERE id=?`, id).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// MarkRead marks all messages of conv as read and returns how many changed.
+func (s *Store) MarkRead(conv string) (int64, error) {
+	res, err := s.db.Exec(`UPDATE messages SET read=1 WHERE conv=? AND read=0`, conv)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ConvStats returns the last message and unread count per conversation.
+func (s *Store) ConvStats() (map[string]*ConvStat, error) {
+	out := map[string]*ConvStat{}
+	rows, err := s.db.Query(`SELECT ` + prefixCols("m") + ` FROM messages m
+		JOIN (SELECT conv, MAX(ts) mts FROM messages GROUP BY conv) x ON m.conv = x.conv AND m.ts = x.mts`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if out[m.Conv] == nil {
+			out[m.Conv] = &ConvStat{Last: m}
+		}
+	}
+	rows.Close()
+	rows, err = s.db.Query(`SELECT conv, COUNT(*) FROM messages WHERE read=0 GROUP BY conv`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var conv string
+		var n int
+		if err := rows.Scan(&conv, &n); err != nil {
+			return nil, err
+		}
+		if out[conv] == nil {
+			out[conv] = &ConvStat{}
+		}
+		out[conv].Unread = n
+	}
+	return out, rows.Err()
+}
+
+func prefixCols(p string) string {
+	return p + ".id," + p + ".conv," + p + ".sender," + p + ".ts," + p + ".sent_at," + p + ".kind," + p + ".text," +
+		p + ".file_hash," + p + ".file_name," + p + ".file_size," + p + ".file_mime," + p + ".pending," + p + ".read"
+}
+
+// UnreadTotal returns the number of unread messages across all conversations.
+func (s *Store) UnreadTotal() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE read=0`).Scan(&n)
+	return n, err
+}
+
+// FileByHash returns metadata of a stored attachment by content hash.
+func (s *Store) FileByHash(hash string) (*FileMeta, error) {
+	var f FileMeta
+	err := s.db.QueryRow(`SELECT file_hash,file_name,file_size,file_mime FROM messages WHERE file_hash=? LIMIT 1`, hash).
+		Scan(&f.Hash, &f.Name, &f.Size, &f.Mime)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// ---- outbox ----
+
+// Enqueue adds a payload to the delivery queue of peer.
+func (s *Store) Enqueue(peer, ref string, payload []byte) error {
+	_, err := s.db.Exec(`INSERT INTO outbox(peer,ref,payload,created_at) VALUES(?,?,?,?)`, peer, ref, payload, time.Now().UnixMilli())
+	return err
+}
+
+// NextOutbox returns the oldest pending item for peer, or nil.
+func (s *Store) NextOutbox(peer string) (*OutboxItem, error) {
+	var it OutboxItem
+	err := s.db.QueryRow(`SELECT seq,peer,ref,payload,attempts FROM outbox WHERE peer=? ORDER BY seq LIMIT 1`, peer).
+		Scan(&it.Seq, &it.Peer, &it.Ref, &it.Payload, &it.Attempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &it, nil
+}
+
+// DeleteOutbox removes a delivered item.
+func (s *Store) DeleteOutbox(seq int64) error {
+	_, err := s.db.Exec(`DELETE FROM outbox WHERE seq=?`, seq)
+	return err
+}
+
+// OutboxFailed records a failed delivery attempt.
+func (s *Store) OutboxFailed(seq int64, msg string) error {
+	_, err := s.db.Exec(`UPDATE outbox SET attempts=attempts+1, last_error=? WHERE seq=?`, msg, seq)
+	return err
+}
+
+// OutboxPeers returns the peers that have pending deliveries.
+func (s *Store) OutboxPeers() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT peer FROM outbox`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
