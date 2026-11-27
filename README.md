@@ -13,38 +13,49 @@ when a new message arrives.
 
 - **Zero setup discovery.** Everyone running V-Chat on the LAN shows up automatically
   (UDP multicast and broadcast), with online/offline presence.
-- **One-to-one chats** with ✓ (sent) and ✓✓ (delivered) ticks.
+- **One-to-one chats** with ✓ (sent), ✓✓ (delivered) and blue ✓✓ (read) ticks, plus a
+  "typing…" indicator.
+- **Reply, react, edit, delete.** Hover a message to quote it, react with an emoji, edit
+  your text, delete it for everyone, or see who has read it. Press ↑ in an empty box to
+  edit your last message.
 - **Groups.** Create, rename, add or remove members, and leave. Admin rights pass on
   automatically when the last admin leaves.
 - **Files and photos.** Attach, drag and drop, or paste from the clipboard. Photos,
   videos and audio play inline. Other files download with one click.
 - **Offline delivery.** Messages to someone who is offline are queued on your machine
   and delivered as soon as they come back.
-- **Tray icon** with an unread badge, an "Open V-Chat" item and a "Mute notifications"
-  toggle. Native pop-up notifications appear on Windows 10/11, Linux and macOS.
-  Notifications are skipped for the chat you are already looking at.
+- **Tray icon** with an unread badge, "Open V-Chat", "Mute notifications" and
+  "Start with Windows". Pop-up notifications appear on Windows 10/11, Linux and macOS.
+  Clicking one opens that chat. Notifications are skipped for the chat you are already
+  looking at.
 - **Web UI** with a chat list, search, unread counters, dark mode and a narrow-screen layout.
 - **Private by design.**
   - Messages travel directly between the two computers.
   - Every message is signed with the sender's Ed25519 key, so nobody can impersonate a colleague.
   - The UI listens on `127.0.0.1` only.
 
-| Dark mode | Group info | Narrow window |
+| Replies, reactions, read ticks | Dark mode | Group info |
 |---|---|---|
-| ![](docs/screenshots/dark-mode.png) | ![](docs/screenshots/group-info.png) | ![](docs/screenshots/narrow.png) |
+| ![](docs/screenshots/dm-features.png) | ![](docs/screenshots/dark-mode.png) | ![](docs/screenshots/group-info.png) |
 
-## Quick start
+## Installing
 
-1. Build (or download from CI) the binary for your OS. See [Building](#building).
-2. Run it:
-   - **Windows:** double-click `vchat-windows-amd64.exe`. When the Windows Firewall asks,
-     allow it on **Private networks**.
-   - **Linux / macOS:** run `./vchat`.
-3. The chat window opens in your browser (an Edge or Chrome "app window" if available)
-   and the V-Chat icon appears in the tray. Closing the window keeps V-Chat running.
-   Click the tray icon to reopen it.
-4. Start V-Chat on a second computer on the same network. Within a few seconds the two
-   users see each other.
+Other PCs **do not need Go**. Pick one of these:
+
+- **Installer (recommended on Windows):** run `V-Chat-Setup-<version>.exe`. It installs
+  V-Chat, adds the Windows Firewall rule (so nobody has to click through the firewall
+  prompt), creates a Start menu entry and, if ticked, starts V-Chat at sign-in.
+  - Get it from the repository's **Releases** page, or from the `vchat-windows-installer`
+    artifact of the latest **Actions → CI** run.
+  - IT can deploy it silently: `V-Chat-Setup-<version>.exe /VERYSILENT /TASKS="autostart"`
+- **Portable:** copy `vchat.exe` to the PC and run it. When the Windows Firewall asks,
+  allow it on **Private networks**. You can switch on "Start with Windows" from the tray menu.
+- **Linux / macOS:** run the `vchat` binary for your platform.
+
+On start, the chat window opens in your browser (an Edge or Chrome "app window" if
+available) and the V-Chat icon appears in the tray. Closing the window keeps V-Chat
+running; click the tray icon to reopen it. Start V-Chat on a second computer on the
+same network and the two users see each other within a few seconds.
 
 Your display name defaults to your OS account name. Click your name at the top left to change it.
 
@@ -75,7 +86,8 @@ Only private (RFC 1918), link-local and loopback addresses are accepted by defau
 ```
 vchat [options]
   --name NAME            set your display name (saved)
-  --background           start in the tray without opening the chat window (for autostart)
+  --background           start in the tray without opening the chat window (used at sign-in)
+  --autostart on|off     start V-Chat when you sign in (saved)
   --peer HOST[:PORT]     also announce to this host, for routed or VLAN networks (repeatable)
   --allow-net CIDR       accept peers from a non-private range, e.g. 100.64.0.0/10 (repeatable)
   --data DIR             data directory (default: %APPDATA%\V-Chat, ~/.config/V-Chat, …)
@@ -108,13 +120,37 @@ Requires Go 1.24+. No C compiler is needed for Windows or Linux.
 ```bash
 make test       # run the tests (race detector on)
 make build      # binary for this OS in dist/
-make windows    # dist/vchat-windows-amd64.exe (GUI subsystem, no console window)
+make windows    # dist/vchat-windows-amd64.exe (GUI subsystem, icon and version info)
 make linux      # dist/vchat-linux-amd64
 make mac        # run on a Mac (the macOS tray needs cgo)
 ```
 
-CI (`.github/workflows/ci.yml`) runs the tests and uploads Windows, Linux and macOS
-binaries as build artifacts.
+On Windows without `make`:
+
+```bash
+go generate ./cmd/vchat
+```
+```bash
+go build -ldflags "-H=windowsgui" -o vchat.exe .\cmd\vchat
+```
+
+The first command is optional; it embeds the icon and version info.
+
+- **CI** (`.github/workflows/ci.yml`) runs the tests and uploads Windows, Linux and macOS
+  binaries and the Windows installer as build artifacts.
+- **Releases** (`.github/workflows/release.yml`): push a version tag and GitHub builds
+  the installer, the portable `.exe` and the Linux/macOS binaries, and publishes them as a
+  release:
+
+```bash
+git tag v0.2.0
+```
+```bash
+git push origin v0.2.0
+```
+
+- **End-to-end test**: `scripts/e2e/run.sh` starts three real agents and drives their
+  web UIs with Playwright (needs Node.js and Playwright).
 
 ### Project layout
 
@@ -126,11 +162,13 @@ internal/p2p/        signed HTTP transport between peers (envelopes and file blo
 internal/store/      SQLite persistence
 internal/api/        localhost web server: REST, SSE, file serving, auth
 internal/tray/       tray icon and native notifications
+internal/autostart/  start at sign-in (Windows Run key, XDG autostart, LaunchAgent)
 internal/icon/       app icon drawn in code (PNG and ICO, with unread badge)
 web/static/          the browser UI (vanilla HTML, CSS and JS, embedded into the binary)
+installer/           Inno Setup script for the Windows installer
 ```
 
 ## Roadmap
 
-Read receipts, typing indicators, autostart toggle, Windows installer, replies and
-reactions, and TLS between peers. See [docs/PLAN.md](docs/PLAN.md#4-milestones).
+Next: image thumbnails, profile pictures, notification click-through on Linux and
+macOS, then TLS between peers and more hardening. See [docs/PLAN.md](docs/PLAN.md#4-milestones).

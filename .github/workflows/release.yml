@@ -1,0 +1,97 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish a GitHub release with the Windows
+# installer, the portable Windows .exe and Linux/macOS binaries.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build vchat.exe
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          FILEVER="${VERSION%%-*}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          (cd cmd/vchat && go run github.com/tc-hib/go-winres@v0.3.3 simply --icon winres/icon.png --manifest gui \
+            --product-name V-Chat --file-description "V-Chat LAN messenger" --product-version "$FILEVER" \
+            --file-version "$FILEVER" --original-filename vchat.exe --copyright "V-Chat contributors" --arch amd64 --out rsrc)
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/Jeffiston/V-Chat/internal/core.Version=$VERSION" \
+            -o dist/vchat.exe ./cmd/vchat
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$env:VERSION" "/DSourceExe=..\dist\vchat.exe" installer\vchat.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item dist\vchat.exe "dist\vchat-$env:VERSION-windows-amd64-portable.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/V-Chat-Setup-*.exe
+            dist/vchat-*-portable.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath \
+              -ldflags "-s -w -X github.com/Jeffiston/V-Chat/internal/core.Version=$VERSION" \
+              -o "dist/vchat-$VERSION-linux-$arch" ./cmd/vchat
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build (Apple Silicon)
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          CGO_ENABLED=1 go build -trimpath \
+            -ldflags "-s -w -X github.com/Jeffiston/V-Chat/internal/core.Version=$VERSION" \
+            -o "dist/vchat-$VERSION-macos-arm64" ./cmd/vchat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  release:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "V-Chat ${GITHUB_REF_NAME#v}" --generate-notes

@@ -21,6 +21,10 @@ var errDrop = errors.New("undeliverable")
 // kick starts draining the outbox of peer if it is online and not backing off.
 func (s *Service) kick(peer string) {
 	s.mu.Lock()
+	if s.ctx.Err() != nil { // shutting down
+		s.mu.Unlock()
+		return
+	}
 	if _, online := s.online[peer]; !online {
 		s.mu.Unlock()
 		return
@@ -89,7 +93,10 @@ func (s *Service) drain(peer string) {
 		}
 		if it.Ref != "" {
 			if left, err := s.st.DecPending(it.Ref); err == nil && left == 0 {
-				s.Bus.Publish(Event{Type: "status", Data: map[string]string{"id": it.Ref, "status": "delivered"}})
+				if m, err := s.st.Message(it.Ref); err == nil && m != nil {
+					// Usually "delivered"; "read" if a receipt raced ahead of this ack.
+					s.Bus.Publish(Event{Type: "status", Data: map[string]string{"id": it.Ref, "status": messageStatus(m)}})
+				}
 			}
 		}
 	}

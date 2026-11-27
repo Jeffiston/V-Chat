@@ -98,7 +98,25 @@ recipient to `outbox`. A worker for each peer drains that peer's queue in order 
 while the peer is online, with exponential back-off (2 s → 60 s). A message to an
 offline peer is delivered automatically when they come back. If the message carries a
 file, the blob is pushed first, then the envelope. Ticks in the UI:
-✓ = stored and queued, ✓✓ = delivered to every recipient.
+✓ = stored and queued, grey ✓✓ = delivered to every recipient, blue ✓✓ = read by every
+recipient.
+
+**Operations on messages** (added in M2) are further envelope types with an `op` body:
+
+| `type` | `op` fields | Delivery | Accepted when |
+|--------|-------------|----------|---------------|
+| `read` | `ids[]` | outbox | the message is ours and the reader is a recipient of its chat |
+| `react` | `id, group, emoji, at` (`emoji: ""` removes) | outbox | sender and receiver are both in the chat; stored even if the message has not arrived yet |
+| `edit` | `id, text, at` | outbox | the sender wrote the message; a newer `at` wins |
+| `delete` | `id` | outbox | the sender wrote the message; text, file and reactions are blanked |
+| `typing` | `group` | direct, best effort, at most every 3 s | sender and receiver are both in the chat |
+
+A `msg` envelope may carry `replyTo` (the quoted message's id). Each receiver resolves
+the quote from its own copy of the chat.
+
+Read receipts can be turned off in settings. Each message counts its recipients
+(`recipients`) and the distinct readers who sent a receipt (`read_count`, de-duplicated
+through the `receipts` table).
 
 ### 2.5 Groups
 
@@ -126,6 +144,15 @@ file, the blob is pushed first, then the envelope. Ticks in the UI:
   This stops a malicious `.html` or `.svg` file from running script on the UI origin.
 * All message text is rendered with `textContent`, so there is no HTML injection.
 
+### 2.6a Notifications
+
+* When a chat window is open **and** the browser allows notifications for it, the agent
+  sends a `notify` event to the window. The window shows a browser notification, and
+  clicking it focuses the window on that chat.
+* Otherwise the tray shows a native notification. On Windows it is a toast with a COM
+  activation callback: clicking it opens the chat (`/auth?t=…&c=<chat>`).
+* Nothing is shown for the chat the user is currently looking at.
+
 ### 2.7 Data on disk
 
 The default data directory is `%APPDATA%\V-Chat`, `~/.config/V-Chat` or
@@ -134,7 +161,8 @@ The default data directory is `%APPDATA%\V-Chat`, `~/.config/V-Chat` or
 ```
 config.json     display name, ports, notification settings, UI token
 identity.key    Ed25519 seed (0600)
-vchat.db        SQLite: peers, groups, messages, outbox, kv
+vchat.db        SQLite: peers, groups, messages, outbox, reactions, receipts
+                (schema versioned with PRAGMA user_version; upgraded in place)
 blobs/ab/…      content-addressed files (sha256)
 vchat.log       log file
 icon.png        generated icon used for notifications
@@ -160,8 +188,11 @@ internal/store/       SQLite schema and queries
 internal/core/        the service: send/receive, groups, outbox, presence, events
 internal/api/         localhost UI server: REST, SSE, files, auth
 internal/tray/        systray and notifications (stub when unavailable)
+internal/autostart/   start at sign-in: Windows Run key, XDG autostart, LaunchAgent
 internal/icon/        app icon drawn in code (PNG and ICO), including the unread badge
 web/static/           index.html, app.js, style.css (embedded)
+installer/            Inno Setup script for the Windows installer
+scripts/e2e/          end-to-end test: real agents driven through the browser UI
 docs/                 this plan
 ```
 
@@ -180,14 +211,22 @@ docs/                 this plan
 - [x] Single-instance handling (a second launch opens the UI of the running one)
 - [x] Unit and integration tests, CI build for Linux, Windows and macOS
 
-### M2 — Polish
-- [ ] Read receipts (blue ticks) and typing indicators
-- [ ] Clicking a notification opens the right chat (Windows toast activation)
-- [ ] Start with the OS (Windows Run key, XDG autostart, LaunchAgent) from a tray toggle
-- [ ] Windows installer (MSI or Inno Setup) with a firewall rule and embedded `.exe` icon
-- [ ] Message reply, edit and delete; emoji reactions
-- [ ] Image thumbnails generated on the sender side; upload progress bar
+### M2 — Polish (done)
+- [x] Read receipts (blue ticks, per-message "read by" info) and typing indicators
+- [x] Clicking a notification opens the right chat (browser notifications while the
+      window is open; Windows toast activation otherwise)
+- [x] Start at sign-in (Windows Run key, XDG autostart, LaunchAgent) from the tray, the
+      settings dialog or `--autostart on`
+- [x] Windows installer (Inno Setup) with a firewall rule, a Start menu entry and
+      autostart; `.exe` icon and version info; release workflow on `v*` tags
+- [x] Message reply, edit and delete for everyone; emoji reactions
+- [x] Upload progress bar
+- [x] Database schema migrations
+
+### M2.5 — Next
+- [ ] Image thumbnails generated on the sender side
 - [ ] Avatars (profile picture shared through discovery)
+- [ ] Notification click-through on Linux (DBus action) and macOS
 
 ### M3 — Hardening
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)

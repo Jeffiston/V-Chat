@@ -15,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/Jeffiston/V-Chat/internal/api"
+	"github.com/Jeffiston/V-Chat/internal/autostart"
 	"github.com/Jeffiston/V-Chat/internal/config"
 	"github.com/Jeffiston/V-Chat/internal/core"
 	"github.com/Jeffiston/V-Chat/internal/discovery"
@@ -47,33 +49,47 @@ type listFlag []string
 func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
+// options are the command-line settings.
+type options struct {
+	dataDir                   string
+	name                      string
+	uiPort, p2pPort, discPort int
+	noTray, background        bool
+	autostart                 string // "on", "off" or ""
+	peers, nets               []string
+}
+
 func main() {
-	var (
-		dataDir    = flag.String("data", config.DefaultDataDir(), "data directory")
-		name       = flag.String("name", "", "set your display name (saved)")
-		uiPort     = flag.Int("ui-port", 0, "port of the local web UI (default 47800)")
-		p2pPort    = flag.Int("p2p-port", 0, "TCP port for peer-to-peer messages (default 47801)")
-		discPort   = flag.Int("discovery-port", 0, "UDP port for LAN discovery (default 47802)")
-		noTray     = flag.Bool("no-tray", false, "run without a tray icon (headless)")
-		background = flag.Bool("background", false, "start in the tray without opening the chat window")
-		version    = flag.Bool("version", false, "print version and exit")
-		peers      listFlag
-		nets       listFlag
-	)
-	flag.Var(&peers, "peer", "extra peer `host[:port]` to announce to, for networks that block broadcast (repeatable)")
-	flag.Var(&nets, "allow-net", "also accept peers from this `CIDR` (besides private, loopback and link-local ranges; repeatable)")
+	var o options
+	var version bool
+	flag.StringVar(&o.dataDir, "data", config.DefaultDataDir(), "data directory")
+	flag.StringVar(&o.name, "name", "", "set your display name (saved)")
+	flag.IntVar(&o.uiPort, "ui-port", 0, "port of the local web UI (default 47800)")
+	flag.IntVar(&o.p2pPort, "p2p-port", 0, "TCP port for peer-to-peer messages (default 47801)")
+	flag.IntVar(&o.discPort, "discovery-port", 0, "UDP port for LAN discovery (default 47802)")
+	flag.BoolVar(&o.noTray, "no-tray", false, "run without a tray icon (headless)")
+	flag.BoolVar(&o.background, "background", false, "start in the tray without opening the chat window")
+	flag.StringVar(&o.autostart, "autostart", "", "`on` or off: start V-Chat when you sign in (saved)")
+	flag.BoolVar(&version, "version", false, "print version and exit")
+	flag.Var((*listFlag)(&o.peers), "peer", "extra peer `host[:port]` to announce to, for networks that block broadcast (repeatable)")
+	flag.Var((*listFlag)(&o.nets), "allow-net", "also accept peers from this `CIDR` (besides private, loopback and link-local ranges; repeatable)")
 	flag.Parse()
-	if *version {
+	if version {
 		fmt.Println("V-Chat", core.Version)
 		return
 	}
-	if err := run(*dataDir, *name, *uiPort, *p2pPort, *discPort, *noTray, *background, peers, nets); err != nil {
+	if o.autostart != "" && o.autostart != "on" && o.autostart != "off" {
+		fmt.Fprintln(os.Stderr, "--autostart must be on or off")
+		os.Exit(2)
+	}
+	if err := run(o); err != nil {
 		log.Printf("fatal: %v", err)
 		os.Exit(1)
 	}
 }
 
-func run(dataDir, name string, uiPort, p2pPort, discPort int, noTray, background bool, peers, nets []string) error {
+func run(o options) error {
+	dataDir, name := o.dataDir, o.name
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
@@ -90,17 +106,17 @@ func run(dataDir, name string, uiPort, p2pPort, discPort int, noTray, background
 		}
 	}
 	cfg.Override(func(s *config.Settings) {
-		if uiPort > 0 {
-			s.UIPort = uiPort
+		if o.uiPort > 0 {
+			s.UIPort = o.uiPort
 		}
-		if p2pPort > 0 {
-			s.P2PPort = p2pPort
+		if o.p2pPort > 0 {
+			s.P2PPort = o.p2pPort
 		}
-		if discPort > 0 {
-			s.DiscoveryPort = discPort
+		if o.discPort > 0 {
+			s.DiscoveryPort = o.discPort
 		}
-		s.StaticPeers = append(s.StaticPeers, peers...)
-		s.AllowedNets = append(s.AllowedNets, nets...)
+		s.StaticPeers = append(s.StaticPeers, o.peers...)
+		s.AllowedNets = append(s.AllowedNets, o.nets...)
 	})
 	settings := cfg.Get()
 
@@ -109,8 +125,33 @@ func run(dataDir, name string, uiPort, p2pPort, discPort int, noTray, background
 		return fmt.Errorf("identity: %w", err)
 	}
 
-	// Single instance: if this user's V-Chat is already running, just open it.
+	// Starting at sign-in runs this same binary in the background with the
+	// same data directory.
+	autoArgs := []string{"--background"}
+	if filepath.Clean(dataDir) != filepath.Clean(config.DefaultDataDir()) {
+		if abs, err := filepath.Abs(dataDir); err == nil {
+			autoArgs = append(autoArgs, "--data", abs)
+		}
+	}
+	var auto core.Autostarter
+	if m := autostart.New(autoArgs...); m != nil {
+		auto = m
+	}
+	if o.autostart != "" {
+		if auto == nil {
+			log.Printf("starting at sign-in is not available for this build")
+		} else if err := auto.SetEnabled(o.autostart == "on"); err != nil {
+			log.Printf("autostart: %v", err)
+		}
+	}
+
+	// Single instance: if this user's V-Chat is already running, just open
+	// it (or do nothing when started in the background, e.g. at sign-in).
 	if port := runningInstance(dataDir, settings.UIPort, id.ID); port > 0 {
+		if o.background {
+			log.Printf("V-Chat is already running")
+			return nil
+		}
 		log.Printf("V-Chat is already running; opening its window")
 		return openBrowser(authURL(port, settings.UIToken), settings.AppWindow)
 	}
@@ -148,7 +189,7 @@ func run(dataDir, name string, uiPort, p2pPort, discPort int, noTray, background
 	allowed := discovery.LANPolicy(settings.AllowedNets)
 	svc := core.New(core.Options{
 		Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id),
-		P2PPort: actualP2PPort, Logf: log.Printf,
+		P2PPort: actualP2PPort, Autostart: auto, Logf: log.Printf,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -177,7 +218,7 @@ func run(dataDir, name string, uiPort, p2pPort, discPort int, noTray, background
 	}
 	go serve(p2pSrv, p2pLn, "p2p")
 
-	useTray := !noTray && tray.Supported()
+	useTray := !o.noTray && tray.Supported()
 	uiSrv := api.New(api.Options{Service: svc, Token: settings.UIToken, Port: actualUIPort, Static: web.Static(), Tray: useTray, Logf: log.Printf})
 	httpUI := &http.Server{Handler: uiSrv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go serve(httpUI, uiLn, "ui")
@@ -195,8 +236,13 @@ func run(dataDir, name string, uiPort, p2pPort, discPort int, noTray, background
 	if useTray {
 		iconPath := filepath.Join(dataDir, "icon.png")
 		_ = os.WriteFile(iconPath, icon.PNG(128, false), 0o600)
-		t := tray.New(tray.Options{
+		topts := tray.Options{
 			OnOpen: open,
+			OnOpenConv: func(conv string) {
+				if err := openBrowser(url+"&c="+neturl.QueryEscape(conv), cfg.Get().AppWindow); err != nil {
+					log.Printf("could not open browser: %v", err)
+				}
+			},
 			OnQuit: stop,
 			SetMuted: func(muted bool) {
 				on := !muted
@@ -206,18 +252,29 @@ func run(dataDir, name string, uiPort, p2pPort, discPort int, noTray, background
 			},
 			IconPath: iconPath,
 			Logf:     log.Printf,
-		})
+		}
+		if auto != nil {
+			topts.SetAutostart = func(on bool) {
+				if _, err := svc.UpdateSettings(core.SettingsUpdate{Autostart: &on}); err != nil {
+					log.Printf("settings: %v", err)
+				}
+			}
+		}
+		t := tray.New(topts)
 		t.SyncMuted(!cfg.Get().Notifications)
+		if auto != nil {
+			t.SyncAutostart(auto.Enabled())
+		}
 		svc.SetNotifier(t)
 		go syncTray(ctx, svc, t)
 		go func() { <-ctx.Done(); t.Quit() }()
-		if !background {
+		if !o.background {
 			go open()
 		}
 		t.Run() // blocks until Quit
 	} else {
 		fmt.Printf("V-Chat is running. Open this link in your browser:\n  %s\nPress Ctrl+C to quit.\n", url)
-		if !background {
+		if !o.background {
 			go open()
 		}
 		<-ctx.Done()
@@ -240,6 +297,7 @@ func syncTray(ctx context.Context, svc *core.Service, t *tray.Tray) {
 		for e := range ch {
 			if me, ok := e.Data.(core.Me); ok && e.Type == "me" {
 				t.SyncMuted(!me.Notifications)
+				t.SyncAutostart(me.Autostart)
 			}
 		}
 		cancel()

@@ -235,8 +235,7 @@ func (s *Service) notifyGroup(g *store.Group, text string) {
 	if !s.cfg.Get().Notifications || s.uiWatching(GroupConv(g.ID)) {
 		return
 	}
-	n := s.notif()
-	go n.Notify("V-Chat", text)
+	s.notify("V-Chat", text, GroupConv(g.ID))
 }
 
 // knownPeers validates a list of peer IDs (excluding self, de-duplicated).

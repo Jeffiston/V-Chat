@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -81,6 +82,11 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/conversations/{conv}/messages", s.getMessages)
 	api.HandleFunc("POST /api/conversations/{conv}/messages", s.postMessage)
 	api.HandleFunc("POST /api/conversations/{conv}/read", s.postRead)
+	api.HandleFunc("POST /api/conversations/{conv}/typing", s.postTyping)
+	api.HandleFunc("PATCH /api/messages/{id}", s.patchMessage)
+	api.HandleFunc("DELETE /api/messages/{id}", s.deleteMessage)
+	api.HandleFunc("POST /api/messages/{id}/react", s.postReact)
+	api.HandleFunc("GET /api/messages/{id}/info", s.getMessageInfo)
 	api.HandleFunc("POST /api/groups", s.postGroup)
 	api.HandleFunc("PATCH /api/groups/{id}", s.patchGroup)
 	api.HandleFunc("POST /api/groups/{id}/leave", s.leaveGroup)
@@ -142,6 +148,10 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	})
 }
 
+var convRE = regexp.MustCompile(`^(dm|g):[0-9a-f]{32}$`)
+
+// auth exchanges the token for a cookie. An optional c=<conversation>
+// opens that chat (used when a notification is clicked).
 func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 	if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("t")), []byte(s.token)) != 1 {
 		http.Error(w, "invalid token", http.StatusUnauthorized)
@@ -149,7 +159,11 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: s.token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, MaxAge: 10 * 365 * 24 * 3600})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	target := "/"
+	if c := r.URL.Query().Get("c"); convRE.MatchString(c) {
+		target = "/#c=" + c
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
@@ -231,12 +245,13 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if ct != "multipart/form-data" {
 		var body struct {
-			Text string `json:"text"`
+			Text    string `json:"text"`
+			ReplyTo string `json:"replyTo"`
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
-		m, err := s.svc.SendText(conv, body.Text)
+		m, err := s.svc.SendText(conv, body.Text, body.ReplyTo)
 		if err != nil {
 			s.fail(w, err)
 			return
@@ -244,13 +259,13 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, m)
 		return
 	}
-	// Multipart: an optional "text" field (caption) followed by a "file" part.
+	// Multipart: optional "text" (caption) and "replyTo" fields followed by a "file" part.
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var caption string
+	var caption, replyTo string
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -264,8 +279,11 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		case "text":
 			b, _ := io.ReadAll(io.LimitReader(part, core.MaxTextLen+1))
 			caption = string(b)
+		case "replyTo":
+			b, _ := io.ReadAll(io.LimitReader(part, 64))
+			replyTo = string(b)
 		case "file":
-			m, err := s.svc.SendFile(conv, caption, part.FileName(), part.Header.Get("Content-Type"), part)
+			m, err := s.svc.SendFile(conv, caption, replyTo, part.FileName(), part.Header.Get("Content-Type"), part)
 			if err != nil {
 				s.fail(w, err)
 				return
@@ -283,6 +301,61 @@ func (s *Server) postRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) postTyping(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.SendTyping(r.PathValue("conv")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) patchMessage(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text string `json:"text"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	m, err := s.svc.EditMessage(r.PathValue("id"), body.Text)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, m)
+}
+
+func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.DeleteMessage(r.PathValue("id")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) postReact(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Emoji string `json:"emoji"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	m, err := s.svc.React(r.PathValue("id"), body.Emoji)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, m)
+}
+
+func (s *Server) getMessageInfo(w http.ResponseWriter, r *http.Request) {
+	info, err := s.svc.MessageInfo(r.PathValue("id"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, info)
 }
 
 func (s *Server) postGroup(w http.ResponseWriter, r *http.Request) {
@@ -324,13 +397,14 @@ func (s *Server) leaveGroup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) postUIState(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Visible bool   `json:"visible"`
-		Conv    string `json:"conv"`
+		Visible   bool   `json:"visible"`
+		Conv      string `json:"conv"`
+		WebNotify bool   `json:"webNotify"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
-	s.svc.SetUIState(body.Visible, body.Conv)
+	s.svc.SetUIState(body.Visible, body.Conv, body.WebNotify)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -378,6 +452,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	ch, cancel := s.svc.Bus.Subscribe()
 	defer cancel()
+	detach := s.svc.AttachUI()
+	defer detach()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	fmt.Fprint(w, "retry: 2000\n\n")

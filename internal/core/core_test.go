@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,8 +34,8 @@ type node struct {
 
 type recNotifier struct{ ch chan string }
 
-func (r *recNotifier) Notify(title, body string) { r.ch <- title + ": " + body }
-func (r *recNotifier) SetUnread(int)             {}
+func (r *recNotifier) Notify(title, body, conv string) { r.ch <- title + ": " + body }
+func (r *recNotifier) SetUnread(int)                   {}
 
 func newNode(t *testing.T, name string) *node {
 	t.Helper()
@@ -55,8 +56,15 @@ func newNode(t *testing.T, name string) *node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := New(Options{Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id), Logf: t.Logf})
-	srv := httptest.NewServer(p2p.NewServer(id, svc, discovery.LANPolicy(nil), 1<<30, t.Logf))
+	// Background deliveries may still log after the test ends; drop those lines.
+	var done atomic.Bool
+	logf := func(format string, args ...any) {
+		if !done.Load() {
+			t.Logf(format, args...)
+		}
+	}
+	svc := New(Options{Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id), Logf: logf})
+	srv := httptest.NewServer(p2p.NewServer(id, svc, discovery.LANPolicy(nil), 1<<30, logf))
 	u, _ := url.Parse(srv.URL)
 	port, _ := strconv.Atoi(u.Port())
 	svc.p2pPort = port
@@ -64,7 +72,7 @@ func newNode(t *testing.T, name string) *node {
 	svc.SetNotifier(ntf)
 	ctx, cancel := context.WithCancel(context.Background())
 	go svc.Run(ctx)
-	t.Cleanup(func() { cancel(); srv.Close(); st.Close() })
+	t.Cleanup(func() { done.Store(true); cancel(); srv.Close(); st.Close() })
 	return &node{name: name, id: id, svc: svc, st: st, srv: srv, port: port, ntf: ntf}
 }
 
@@ -118,7 +126,7 @@ func has(list []string, s string) bool {
 func TestDirectMessageDelivery(t *testing.T) {
 	a, b := newNode(t, "Alice"), newNode(t, "Bob")
 	mesh(a, b)
-	m, err := a.svc.SendText(DMConv(b.id.ID), "hello bob")
+	m, err := a.svc.SendText(DMConv(b.id.ID), "hello bob", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,8 +158,8 @@ func TestDirectMessageDelivery(t *testing.T) {
 func TestNotificationSuppressedWhileWatching(t *testing.T) {
 	a, b := newNode(t, "Alice"), newNode(t, "Bob")
 	mesh(a, b)
-	b.svc.SetUIState(true, DMConv(a.id.ID))
-	if _, err := a.svc.SendText(DMConv(b.id.ID), "quiet"); err != nil {
+	b.svc.SetUIState(true, DMConv(a.id.ID), false)
+	if _, err := a.svc.SendText(DMConv(b.id.ID), "quiet", ""); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "bob receives", func() bool { return has(b.texts(DMConv(a.id.ID)), "quiet") })
@@ -167,7 +175,7 @@ func TestOfflineQueueDeliveredWhenPeerReturns(t *testing.T) {
 	mesh(a, b)
 	a.svc.OnBye(b.id.ID) // Bob goes offline
 	for i := 0; i < 3; i++ {
-		if _, err := a.svc.SendText(DMConv(b.id.ID), "queued "+strconv.Itoa(i)); err != nil {
+		if _, err := a.svc.SendText(DMConv(b.id.ID), "queued "+strconv.Itoa(i), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,7 +209,7 @@ func TestGroupLifecycle(t *testing.T) {
 			return err == nil && cv.Group.IsMember && len(cv.Group.Members) == 3
 		})
 	}
-	if _, err := b.svc.SendText(conv, "hi team"); err != nil {
+	if _, err := b.svc.SendText(conv, "hi team", ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []*node{a, c} {
@@ -227,7 +235,7 @@ func TestGroupLifecycle(t *testing.T) {
 		cv, _ := b.svc.Conversation(conv)
 		return cv != nil && len(cv.Group.Members) == 2
 	})
-	if _, err := c.svc.SendText(conv, "still here?"); err != ErrNotMember {
+	if _, err := c.svc.SendText(conv, "still here?", ""); err != ErrNotMember {
 		t.Fatalf("removed member could send: %v", err)
 	}
 
@@ -275,7 +283,7 @@ func TestFileTransfer(t *testing.T) {
 	a, b := newNode(t, "Alice"), newNode(t, "Bob")
 	mesh(a, b)
 	content := bytes.Repeat([]byte("photo-bytes-"), 50_000)
-	m, err := a.svc.SendFile(DMConv(b.id.ID), "look", "holiday.jpg", "", bytes.NewReader(content))
+	m, err := a.svc.SendFile(DMConv(b.id.ID), "look", "", "holiday.jpg", "", bytes.NewReader(content))
 	if err != nil {
 		t.Fatal(err)
 	}

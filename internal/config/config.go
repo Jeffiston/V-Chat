@@ -34,6 +34,7 @@ type Settings struct {
 	MaxFileMB     int      `json:"maxFileMB"`
 	Notifications bool     `json:"notifications"`
 	NotifyPreview bool     `json:"notifyPreview"`
+	ReadReceipts  bool     `json:"readReceipts"`
 	AppWindow     bool     `json:"appWindow"`
 	UIToken       string   `json:"uiToken"`
 }
@@ -87,6 +88,7 @@ func Load(dataDir string) (*Config, error) {
 		MaxFileMB:     DefaultMaxFileMB,
 		Notifications: true,
 		NotifyPreview: true,
+		ReadReceipts:  true,
 		AppWindow:     true,
 	}
 	data, err := os.ReadFile(c.path)

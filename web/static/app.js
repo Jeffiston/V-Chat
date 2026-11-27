@@ -20,19 +20,35 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
-function svg(path, cls) {
-  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+function svg(path, cls, title) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(NS, 'svg');
   s.setAttribute('viewBox', '0 0 24 24');
   if (cls) s.setAttribute('class', cls);
-  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  if (title) {
+    const t = document.createElementNS(NS, 'title');
+    t.textContent = title;
+    s.append(t);
+  }
+  const p = document.createElementNS(NS, 'path');
   p.setAttribute('d', path);
   s.append(p);
   return s;
 }
 
-const ICON_TICK = 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z';
-const ICON_TICKS = 'M18 7l-1.4-1.4-6.3 6.3 1.4 1.4L18 7Zm4.2-1.4L11.7 16.2 7.5 12l-1.4 1.4 5.6 5.6 12-12-1.5-1.4ZM.4 13.4 6 19l1.4-1.4L1.8 12 .4 13.4Z';
+const ICON = {
+  tick: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
+  ticks: 'M18 7l-1.4-1.4-6.3 6.3 1.4 1.4L18 7Zm4.2-1.4L11.7 16.2 7.5 12l-1.4 1.4 5.6 5.6 12-12-1.5-1.4ZM.4 13.4 6 19l1.4-1.4L1.8 12 .4 13.4Z',
+  smile: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm-3.5-9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5a5.5 5.5 0 0 0 5.1-3.5H6.9a5.5 5.5 0 0 0 5.1 3.5Z',
+  reply: 'M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11Z',
+  edit: 'M3 17.3V21h3.8l11-11.1-3.7-3.7L3 17.3ZM20.7 7a1 1 0 0 0 0-1.4l-2.3-2.3a1 1 0 0 0-1.4 0l-1.8 1.8 3.7 3.7L20.7 7Z',
+  trash: 'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z',
+  info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z',
+};
+const QUICK_EMOJI = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const PAGE = 60;
+const TYPING_SHOW_MS = 6000;
+const TYPING_SEND_MS = 3000;
 const INLINE_IMAGE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif']);
 const INLINE_VIDEO = new Set(['video/mp4', 'video/webm']);
 const INLINE_AUDIO = new Set(['audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/webm']);
@@ -46,6 +62,10 @@ const state = {
   loadingOlder: false,
   search: '',
   unread: 0,
+  replyTo: null, // message being replied to
+  editing: null, // message being edited
+  typing: new Map(), // conv -> Map(userId -> {name, until})
+  typingSentAt: 0,
 };
 
 // ---------------------------------------------------------------- API
@@ -71,9 +91,28 @@ async function api(path, { method = 'GET', body, form } = {}) {
   return res.json();
 }
 
+// upload sends a multipart form with progress reporting (fetch cannot).
+function upload(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    xhr.setRequestHeader('X-VChat', '1');
+    xhr.responseType = 'json';
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      if (xhr.status === 401) { showLocked(); reject(new Error('Not signed in')); return; }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.response);
+      else reject(new Error(xhr.response?.error || xhr.statusText || 'Upload failed'));
+    };
+    xhr.onerror = () => reject(new Error('Upload failed'));
+    xhr.send(form);
+  });
+}
+
 const enc = encodeURIComponent;
 const convById = (id) => state.convs.find((c) => c.id === id);
 const activeConv = () => convById(state.active);
+const msgById = (id) => state.msgs.find((m) => m.id === id);
 
 function store(key, value) {
   try {
@@ -162,6 +201,7 @@ function fmtSize(n) {
 
 function previewText(m) {
   if (m.kind === 'system') return m.text;
+  if (m.deleted) return m.mine ? '🚫 You deleted this message' : '🚫 This message was deleted';
   if (m.file) {
     const label = INLINE_IMAGE.has(m.file.mime) ? '📷 Photo' : `📎 ${m.file.name}`;
     return m.text ? `${label}: ${m.text}` : label;
@@ -206,6 +246,52 @@ function setUnread(total) {
   $('#favicon').href = total ? '/favicon-unread.png' : '/favicon.png';
 }
 
+// ---------------------------------------------------------------- typing
+
+function typingIn(conv) {
+  const m = state.typing.get(conv);
+  if (!m) return [];
+  const now = Date.now();
+  const names = [];
+  for (const [id, t] of m) {
+    if (t.until > now) names.push(t.name);
+    else m.delete(id);
+  }
+  return names;
+}
+
+function typingLabel(conv, isGroup) {
+  const names = typingIn(conv);
+  if (!names.length) return '';
+  if (!isGroup) return 'typing…';
+  return names.length === 1 ? `${names[0]} is typing…` : `${names.length} people are typing…`;
+}
+
+function setTyping(ev) {
+  if (!state.typing.has(ev.conv)) state.typing.set(ev.conv, new Map());
+  state.typing.get(ev.conv).set(ev.from, { name: ev.name, until: Date.now() + TYPING_SHOW_MS });
+  refreshTypingUI();
+  setTimeout(refreshTypingUI, TYPING_SHOW_MS + 50);
+}
+
+function clearTyping(conv, from) {
+  const m = state.typing.get(conv);
+  if (m && m.delete(from)) refreshTypingUI();
+}
+
+function refreshTypingUI() {
+  renderConvs();
+  if (state.active) renderHeader();
+}
+
+function maybeSendTyping() {
+  if (!state.active || state.editing || !$('#input').value.trim()) return;
+  const now = Date.now();
+  if (now - state.typingSentAt < TYPING_SEND_MS) return;
+  state.typingSentAt = now;
+  api(`/api/conversations/${enc(state.active)}/typing`, { method: 'POST' }).catch(() => {});
+}
+
 // ---------------------------------------------------------------- chat list
 
 async function loadConvs() {
@@ -235,9 +321,12 @@ function renderConvs() {
 function convItem(c) {
   const last = c.last;
   let preview;
-  if (last) {
+  const typing = typingLabel(c.id, c.kind === 'group');
+  if (typing) {
+    preview = typing;
+  } else if (last) {
     preview = previewText(last);
-    if (last.kind !== 'system') {
+    if (last.kind !== 'system' && !last.deleted) {
       if (last.mine) preview = `You: ${preview}`;
       else if (c.kind === 'group') preview = `${last.fromName}: ${preview}`;
     }
@@ -254,13 +343,14 @@ function convItem(c) {
         h('span', { class: 'conv-title', text: c.title }),
         h('span', { class: 'conv-time', text: last ? shortTime(last.ts) : '' })),
       h('div', { class: 'conv-bottom' },
-        h('span', { class: 'conv-preview', text: preview }),
+        h('span', { class: 'conv-preview' + (typing ? ' typing' : ''), text: preview }),
         c.unread ? h('span', { class: 'badge', text: c.unread > 99 ? '99+' : String(c.unread) }) : null)));
 }
 
 // ---------------------------------------------------------------- conversation
 
 async function openConv(id) {
+  if (state.active !== id) cancelCompose();
   state.active = id;
   store('vchat.active', id);
   $('#app').classList.add('show-chat');
@@ -285,6 +375,7 @@ async function openConv(id) {
 }
 
 function closeConv() {
+  cancelCompose();
   state.active = null;
   store('vchat.active', null);
   $('#app').classList.remove('show-chat');
@@ -300,11 +391,14 @@ function renderHeader() {
   setAvatar($('#chat-avatar'), convAvatar(c));
   $('#chat-name').textContent = c.title;
   const sub = $('#chat-sub');
-  sub.classList.remove('online');
-  const title = $('#chat-title');
-  title.classList.toggle('clickable', c.kind === 'group');
+  sub.classList.remove('online', 'typing');
+  $('#chat-title').classList.toggle('clickable', c.kind === 'group');
   $('#chat-info').classList.toggle('hidden', c.kind !== 'group');
-  if (c.kind === 'dm') {
+  const typing = typingLabel(c.id, c.kind === 'group');
+  if (typing) {
+    sub.textContent = typing;
+    sub.classList.add('typing');
+  } else if (c.kind === 'dm') {
     if (c.peer.online) {
       sub.textContent = `online${c.peer.host ? ' · ' + c.peer.host : ''}`;
       sub.classList.add('online');
@@ -317,9 +411,15 @@ function renderHeader() {
   }
   const canSend = c.kind === 'dm' || c.group.isMember;
   $('#composer').classList.toggle('hidden', !canSend);
+  if (!canSend) cancelCompose();
   const notice = $('#composer-notice');
   notice.classList.toggle('hidden', canSend);
   notice.textContent = canSend ? '' : 'You can’t send messages to this group because you’re no longer a member.';
+}
+
+function isFirst(m, prev) {
+  return !prev || prev.from !== m.from || prev.kind === 'system' || m.ts - prev.ts > 5 * 60e3 ||
+    !sameDay(new Date(prev.ts), new Date(m.ts));
 }
 
 function renderMessages() {
@@ -334,6 +434,16 @@ function renderMessages() {
   box.replaceChildren(...nodes);
 }
 
+// rerender redraws all messages, keeping the scroll position.
+function rerender() {
+  const box = $('#messages');
+  const stick = nearBottom();
+  const fromBottom = box.scrollHeight - box.scrollTop;
+  renderMessages();
+  if (stick) scrollToEnd();
+  else box.scrollTop = box.scrollHeight - fromBottom;
+}
+
 function messageNodes(m, prev) {
   const out = [];
   if (!prev || !sameDay(new Date(prev.ts), new Date(m.ts))) {
@@ -343,30 +453,69 @@ function messageNodes(m, prev) {
     out.push(h('div', { class: 'sys', 'data-id': m.id, text: m.text }));
     return out;
   }
-  const first = !prev || prev.from !== m.from || prev.kind === 'system' || m.ts - prev.ts > 5 * 60e3 || !sameDay(new Date(prev.ts), new Date(m.ts));
+  out.push(messageEl(m, isFirst(m, prev)));
+  return out;
+}
+
+function messageEl(m, first) {
   const c = activeConv();
+  const isGroup = c && c.kind === 'group';
   const bubble = h('div', { class: 'bubble' });
-  if (first && !m.mine && c && c.kind === 'group') {
+  if (first && !m.mine && isGroup) {
     const from = h('div', { class: 'from', text: m.fromName });
     from.style.setProperty('--hue', hue(m.from));
     bubble.append(from);
   }
-  if (m.file) bubble.append(fileNode(m.file));
-  if (m.text) bubble.append(textNode(m.text));
-  const meta = h('span', { class: 'meta', title: new Date(m.sentAt).toLocaleString() }, fmtTime(m.sentAt));
-  if (m.mine) meta.append(tickNode(m.status));
+  if (m.deleted) {
+    bubble.append(h('div', { class: 'text deleted', text: m.mine ? '🚫 You deleted this message' : '🚫 This message was deleted' }));
+  } else {
+    if (m.reply) bubble.append(quoteEl(m.reply));
+    if (m.file) bubble.append(fileNode(m.file));
+    if (m.text) bubble.append(textNode(m.text));
+  }
+  const meta = h('span', { class: 'meta', title: new Date(m.sentAt).toLocaleString() });
+  if (m.editedAt && !m.deleted) meta.append(h('span', { class: 'edited', text: 'edited ' }));
+  meta.append(fmtTime(m.sentAt));
+  if (m.mine && m.status) meta.append(tickNode(m.status));
   bubble.append(meta);
-  out.push(h('div', { class: 'msg ' + (m.mine ? 'out' : 'in') + (first ? ' first' : ''), 'data-id': m.id }, bubble));
-  return out;
+  if (m.reactions?.length) {
+    bubble.append(h('div', { class: 'reactions' }, m.reactions.map((r) =>
+      h('button', { class: 'chip' + (r.mine ? ' mine' : ''), type: 'button', 'data-react': r.emoji, title: r.names.join(', ') },
+        r.emoji, r.count > 1 ? h('b', { text: String(r.count) }) : null))));
+  }
+  const canWrite = !$('#composer').classList.contains('hidden');
+  const actions = h('div', { class: 'actions-bar' });
+  if (!m.deleted && canWrite) {
+    actions.append(actBtn('react', ICON.smile, 'React'), actBtn('reply', ICON.reply, 'Reply'));
+    if (m.mine && m.kind === 'text') actions.append(actBtn('edit', ICON.edit, 'Edit'));
+  }
+  if (m.mine && !m.deleted) {
+    actions.append(actBtn('info', ICON.info, 'Info'));
+    if (canWrite) actions.append(actBtn('delete', ICON.trash, 'Delete for everyone'));
+  }
+  return h('div', { class: 'msg ' + (m.mine ? 'out' : 'in') + (first ? ' first' : ''), 'data-id': m.id },
+    bubble, actions.childElementCount ? actions : null);
+}
+
+function actBtn(act, icon, title) {
+  return h('button', { type: 'button', 'data-act': act, title, 'aria-label': title }, svg(icon));
+}
+
+function quoteEl(r) {
+  const el = h('button', { class: 'quote', type: 'button', 'data-quote': r.id, title: 'Go to message' },
+    h('span', { class: 'qname', text: r.missing ? '' : (r.mine ? 'You' : r.fromName) }),
+    h('span', { class: 'qtext', text: r.preview }));
+  el.style.setProperty('--hue', hue(r.from));
+  return el;
 }
 
 function tickNode(status) {
-  const delivered = status === 'delivered';
-  const el = svg(delivered ? ICON_TICKS : ICON_TICK, 'tick' + (delivered ? ' delivered' : ''));
-  const t = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-  t.textContent = delivered ? 'Delivered' : 'Sent — waiting for the recipient to come online';
-  el.prepend(t);
-  return el;
+  const titles = {
+    sent: 'Sent — waiting for the recipient to come online',
+    delivered: 'Delivered',
+    read: 'Read',
+  };
+  return svg(status === 'sent' ? ICON.tick : ICON.ticks, `tick ${status}`, titles[status]);
 }
 
 const fileURL = (f, download = false) => `/api/files/${f.hash}` + (download ? '?download=1' : '');
@@ -411,12 +560,22 @@ function scrollToEnd() {
 }
 
 function addMessage(m) {
-  if (m.conv !== state.active || state.msgs.some((x) => x.id === m.id)) return;
+  if (m.conv !== state.active || msgById(m.id)) return;
   const stick = m.mine || nearBottom();
   const prev = state.msgs[state.msgs.length - 1] || null;
   state.msgs.push(m);
   $('#messages').append(...messageNodes(m, prev));
   if (stick) scrollToEnd();
+}
+
+function updateMessage(m) {
+  const i = state.msgs.findIndex((x) => x.id === m.id);
+  if (i < 0) return;
+  state.msgs[i] = m;
+  const old = $(`.msg[data-id="${CSS.escape(m.id)}"]`);
+  if (old) old.replaceWith(messageEl(m, old.classList.contains('first')));
+  // Replies quoting this message show its new text.
+  if (state.msgs.some((x) => x.reply?.id === m.id)) rerender();
 }
 
 async function loadOlder() {
@@ -439,6 +598,23 @@ async function loadOlder() {
   }
 }
 
+async function jumpTo(id) {
+  while (!msgById(id) && state.hasMore && state.active) {
+    const before = state.msgs.length;
+    await loadOlder();
+    if (state.msgs.length === before) break;
+  }
+  const el = $(`.msg[data-id="${CSS.escape(id)}"]`);
+  if (!el) {
+    toast('That message is no longer available');
+    return;
+  }
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.remove('flash');
+  void el.offsetWidth; // restart the animation
+  el.classList.add('flash');
+}
+
 async function markRead(force = false) {
   const c = activeConv();
   if (!c || (!c.unread && !force) || document.visibilityState !== 'visible') return;
@@ -447,21 +623,158 @@ async function markRead(force = false) {
   try { await api(`/api/conversations/${enc(c.id)}/read`, { method: 'POST' }); } catch { /* ignore */ }
 }
 
+// ---------------------------------------------------------------- message actions
+
+function onMessagesClick(e) {
+  const chip = e.target.closest('[data-react]');
+  if (chip) {
+    const m = msgById(chip.closest('.msg').dataset.id);
+    const r = m?.reactions?.find((x) => x.emoji === chip.dataset.react);
+    if (m) react(m, r?.mine ? '' : chip.dataset.react);
+    return;
+  }
+  const quote = e.target.closest('[data-quote]');
+  if (quote) {
+    jumpTo(quote.dataset.quote);
+    return;
+  }
+  const btn = e.target.closest('[data-act]');
+  if (btn) {
+    const m = msgById(btn.closest('.msg').dataset.id);
+    if (!m) return;
+    switch (btn.dataset.act) {
+      case 'react': openReactPicker(m, btn); break;
+      case 'reply': startReply(m); break;
+      case 'edit': startEdit(m); break;
+      case 'delete': deleteMessage(m); break;
+      case 'info': showMessageInfo(m); break;
+    }
+    return;
+  }
+  // Touch devices have no hover: tapping a bubble toggles its actions.
+  if (window.matchMedia('(hover: none)').matches) {
+    const msg = e.target.closest('.msg');
+    if (msg && !e.target.closest('a, img, video, audio')) {
+      document.querySelectorAll('.msg.show-actions').forEach((x) => { if (x !== msg) x.classList.remove('show-actions'); });
+      msg.classList.toggle('show-actions');
+    }
+  }
+}
+
+async function react(m, emoji) {
+  closeReactPicker();
+  try {
+    updateMessage(await api(`/api/messages/${enc(m.id)}/react`, { method: 'POST', body: { emoji } }));
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
+function openReactPicker(m, anchor) {
+  const picker = $('#react-picker');
+  const mine = m.reactions?.find((r) => r.mine)?.emoji;
+  picker.replaceChildren(...QUICK_EMOJI.map((e) => h('button', {
+    type: 'button', class: e === mine ? 'mine' : null, text: e, title: e === mine ? 'Remove reaction' : 'React',
+    onclick: () => react(m, e === mine ? '' : e),
+  })));
+  picker.classList.remove('hidden');
+  const r = anchor.getBoundingClientRect();
+  const w = picker.offsetWidth;
+  picker.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  picker.style.top = Math.max(8, r.top - picker.offsetHeight - 6) + 'px';
+}
+
+function closeReactPicker() {
+  $('#react-picker').classList.add('hidden');
+}
+
+function showComposeBar(title, preview) {
+  $('#cb-title').textContent = title;
+  $('#cb-preview').textContent = preview;
+  $('#compose-bar').classList.remove('hidden');
+}
+
+function cancelCompose() {
+  const wasEditing = !!state.editing;
+  state.replyTo = null;
+  state.editing = null;
+  $('#compose-bar').classList.add('hidden');
+  if (wasEditing) {
+    $('#input').value = '';
+    autoGrow();
+  }
+}
+
+function startReply(m) {
+  if (state.editing) cancelCompose();
+  state.replyTo = m;
+  showComposeBar(`Replying to ${m.mine ? 'yourself' : m.fromName}`, previewText(m));
+  $('#input').focus();
+}
+
+function startEdit(m) {
+  state.replyTo = null;
+  state.editing = m;
+  showComposeBar('Editing message', previewText(m));
+  const input = $('#input');
+  input.value = m.text;
+  autoGrow();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+async function deleteMessage(m) {
+  if (!confirm('Delete this message for everyone?')) return;
+  try {
+    await api(`/api/messages/${enc(m.id)}`, { method: 'DELETE' });
+    if (state.editing?.id === m.id || state.replyTo?.id === m.id) cancelCompose();
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
+async function showMessageInfo(m) {
+  try {
+    const info = await api(`/api/messages/${enc(m.id)}/info`);
+    const list = $('#msginfo-list');
+    list.replaceChildren(...info.map((r) => h('div', { class: 'person' },
+      avatar({ id: r.name, name: r.name, small: true }),
+      h('span', { class: 'pname', text: r.name }),
+      h('span', { class: 'pmeta', text: `${dayLabel(r.at)}, ${fmtTime(r.at)}` }))));
+    if (!info.length) list.append(h('div', { class: 'person pmeta', text: m.status === 'sent' ? 'Not delivered yet' : 'Not read yet' }));
+    $('#dlg-msginfo').showModal();
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
 // ---------------------------------------------------------------- sending
 
 async function sendText() {
   const input = $('#input');
   const text = input.value;
   if (!text.trim() || !state.active) return;
+  const editing = state.editing;
+  const replyTo = state.replyTo;
   input.value = '';
   autoGrow();
+  cancelCompose();
+  state.typingSentAt = 0; // typing the next message is announced at once
   try {
-    const m = await api(`/api/conversations/${enc(state.active)}/messages`, { method: 'POST', body: { text } });
-    addMessage(m);
-    scheduleRefresh();
+    if (editing) {
+      updateMessage(await api(`/api/messages/${enc(editing.id)}`, { method: 'PATCH', body: { text } }));
+    } else {
+      const m = await api(`/api/conversations/${enc(state.active)}/messages`, {
+        method: 'POST', body: { text, replyTo: replyTo?.id || '' },
+      });
+      addMessage(m);
+      scheduleRefresh();
+    }
   } catch (e) {
     input.value = text;
     autoGrow();
+    if (editing) startEdit(editing);
+    else if (replyTo) startReply(replyTo);
     toast(e.message, { error: true });
   }
 }
@@ -469,7 +782,10 @@ async function sendText() {
 async function sendFiles(files) {
   const conv = state.active;
   if (!conv) return;
+  if (state.editing) cancelCompose();
   const max = (state.me?.maxFileMB || 500) * 1024 * 1024;
+  let replyTo = state.replyTo;
+  cancelCompose();
   for (const f of files) {
     if (f.size > max) {
       toast(`“${f.name}” is larger than ${state.me.maxFileMB} MB`, { error: true });
@@ -477,10 +793,18 @@ async function sendFiles(files) {
     }
     const name = f.name || `pasted-${Date.now()}.${(f.type.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '')}`;
     const form = new FormData();
+    if (replyTo) form.append('replyTo', replyTo.id);
     form.append('file', f, name);
-    const t = toast(`Sending ${name}…`, { sticky: true });
+    replyTo = null; // only the first file is a reply
+    const bar = h('i');
+    const t = toast('', { sticky: true });
+    const label = document.createTextNode(`Sending ${name}…`);
+    t.append(label, h('span', { class: 'progress' }, bar));
     try {
-      const m = await api(`/api/conversations/${enc(conv)}/messages`, { method: 'POST', form });
+      const m = await upload(`/api/conversations/${enc(conv)}/messages`, form, (p) => {
+        bar.style.width = `${Math.round(p * 100)}%`;
+        label.textContent = `Sending ${name}… ${Math.round(p * 100)}%`;
+      });
       addMessage(m);
       scheduleRefresh();
     } catch (e) {
@@ -505,6 +829,7 @@ function connectEvents() {
   es.onopen = () => {
     if (opened) resync();
     opened = true;
+    sendUIState();
   };
   es.onmessage = (e) => {
     try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); }
@@ -521,11 +846,9 @@ async function resync() {
     await loadConvs();
     if (state.active) {
       const msgs = await api(`/api/conversations/${enc(state.active)}/messages?limit=${PAGE}`);
-      const stick = nearBottom();
       state.msgs = msgs;
       state.hasMore = msgs.length === PAGE;
-      renderMessages();
-      if (stick) scrollToEnd();
+      rerender();
     }
   } catch { /* retried on next reconnect */ }
 }
@@ -534,17 +857,21 @@ function handleEvent(ev) {
   switch (ev.type) {
     case 'message': {
       const m = ev.data;
+      if (!m.mine) clearTyping(m.conv, m.from);
       if (m.conv === state.active) {
         addMessage(m);
         if (!m.mine && document.hasFocus()) markRead(true);
       }
-      if (!m.mine && m.kind !== 'system') webNotify(m);
       scheduleRefresh();
       break;
     }
+    case 'update':
+      if (ev.data.conv === state.active) updateMessage(ev.data);
+      scheduleRefresh();
+      break;
     case 'status': {
       const { id, status } = ev.data;
-      const m = state.msgs.find((x) => x.id === id);
+      const m = msgById(id);
       if (m) {
         m.status = status;
         const old = $(`.msg[data-id="${CSS.escape(id)}"] .tick`);
@@ -552,6 +879,12 @@ function handleEvent(ev) {
       }
       break;
     }
+    case 'typing':
+      setTyping(ev.data);
+      break;
+    case 'notify':
+      showNotification(ev.data);
+      break;
     case 'peer':
     case 'group':
       scheduleRefresh();
@@ -562,29 +895,50 @@ function handleEvent(ev) {
     case 'me':
       state.me = { ...state.me, ...ev.data };
       renderMe();
+      sendUIState();
       break;
   }
 }
 
-// Browser notifications are only used when there is no tray icon.
-function webNotify(m) {
-  if (!state.me || state.me.tray || !('Notification' in window) || Notification.permission !== 'granted') return;
-  if (!state.me.notifications) return;
-  if (document.visibilityState === 'visible' && document.hasFocus() && m.conv === state.active) return;
-  const c = convById(m.conv);
-  let title = m.fromName;
-  if (c && c.kind === 'group') title += ` @ ${c.title}`;
-  const n = new Notification(title, {
-    body: state.me.notifyPreview ? previewText(m) : 'New message',
-    icon: '/favicon.png',
-    tag: m.conv,
-  });
-  n.onclick = () => { window.focus(); openConv(m.conv); n.close(); };
+// ---------------------------------------------------------------- notifications
+
+// While this window is open and allowed to, it shows notifications itself:
+// clicking one focuses the window on the right chat. Otherwise the tray
+// shows native notifications.
+const canWebNotify = () => 'Notification' in window && Notification.permission === 'granted';
+
+function showNotification(n) {
+  if (!canWebNotify()) return;
+  const note = new Notification(n.title, { body: n.body, icon: '/logo.png', tag: n.conv });
+  note.onclick = () => {
+    window.focus();
+    if (n.conv) openConv(n.conv);
+    note.close();
+  };
+}
+
+function requestWebNotifications() {
+  if ('Notification' in window && Notification.permission === 'default') {
+    Notification.requestPermission().then(() => { sendUIState(); renderBrowserNotify(); }).catch(() => {});
+  }
 }
 
 function sendUIState() {
   const visible = document.visibilityState === 'visible' && document.hasFocus();
-  api('/api/ui-state', { method: 'POST', body: { visible, conv: state.active || '' } }).catch(() => {});
+  api('/api/ui-state', { method: 'POST', body: { visible, conv: state.active || '', webNotify: canWebNotify() } }).catch(() => {});
+}
+
+function renderBrowserNotify() {
+  const box = $('#browser-notify');
+  if (!('Notification' in window)) {
+    box.textContent = state.me?.tray ? 'Notifications are shown by the tray icon.' : '';
+    return;
+  }
+  const p = Notification.permission;
+  if (p === 'granted') box.textContent = '✓ This window shows notifications; click one to jump to the chat.';
+  else if (p === 'denied') box.textContent = 'Browser notifications are blocked; the tray icon shows them instead.';
+  else box.replaceChildren('Allow this window to show notifications (click opens the chat):',
+    h('button', { type: 'button', class: 'btn small', text: 'Allow', onclick: requestWebNotifications }));
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -691,12 +1045,16 @@ function openSettings() {
   $('#set-name').value = me.name;
   $('#set-notify').checked = me.notifications;
   $('#set-preview').checked = me.notifyPreview;
+  $('#set-receipts').checked = me.readReceipts;
+  $('#set-autostart-row').classList.toggle('hidden', !me.autostartAvailable);
+  $('#set-autostart').checked = !!me.autostart;
+  $('#set-autostart-label').textContent = me.os === 'windows' ? 'Start V-Chat when Windows starts' : 'Start V-Chat when I sign in';
+  renderBrowserNotify();
   const rows = [
     ['Your ID', me.id],
     ['Computer', me.host],
     ['LAN address', me.addrs.join(', ') || '—'],
     ['P2P port', String(me.p2pPort)],
-    ['Notifications', me.tray ? 'tray icon' : 'browser'],
     ['Version', me.version],
   ];
   $('#about').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]));
@@ -706,22 +1064,19 @@ function openSettings() {
 
 async function saveSettings(e) {
   e.preventDefault();
+  const body = {
+    name: $('#set-name').value,
+    notifications: $('#set-notify').checked,
+    notifyPreview: $('#set-preview').checked,
+    readReceipts: $('#set-receipts').checked,
+  };
+  if (state.me.autostartAvailable) body.autostart = $('#set-autostart').checked;
   try {
-    state.me = await api('/api/me', {
-      method: 'PUT',
-      body: { name: $('#set-name').value, notifications: $('#set-notify').checked, notifyPreview: $('#set-preview').checked },
-    });
+    state.me = await api('/api/me', { method: 'PUT', body });
     renderMe();
     $('#dlg-settings').close();
-    if ($('#set-notify').checked) requestWebNotifications();
   } catch (err) {
     toast(err.message, { error: true });
-  }
-}
-
-function requestWebNotifications() {
-  if (state.me && !state.me.tray && 'Notification' in window && Notification.permission === 'default') {
-    Notification.requestPermission().catch(() => {});
   }
 }
 
@@ -735,6 +1090,15 @@ function openLightbox(f) {
 }
 
 // ---------------------------------------------------------------- wiring
+
+function openFromHash() {
+  const m = /^#c=((?:dm|g):[0-9a-f]{32})$/.exec(location.hash);
+  if (!m) return false;
+  history.replaceState(null, '', location.pathname);
+  if (!convById(m[1])) return false;
+  openConv(m[1]);
+  return true;
+}
 
 function wire() {
   $('#search').addEventListener('input', (e) => { state.search = e.target.value; renderConvs(); });
@@ -752,6 +1116,8 @@ function wire() {
   $('#info-leave').addEventListener('click', leaveGroup);
   document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
   $('#back').addEventListener('click', closeConv);
+  $('#cb-close').addEventListener('click', () => { cancelCompose(); $('#input').focus(); });
+  $('#messages').addEventListener('click', onMessagesClick);
 
   const input = $('#input');
   $('#composer').addEventListener('submit', (e) => { e.preventDefault(); sendText(); });
@@ -759,9 +1125,19 @@ function wire() {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendText();
+    } else if (e.key === 'Escape' && (state.replyTo || state.editing)) {
+      e.preventDefault();
+      cancelCompose();
+    } else if (e.key === 'ArrowUp' && !input.value) {
+      // Edit the last message you sent, like in most chat apps.
+      const last = [...state.msgs].reverse().find((m) => m.mine && m.kind === 'text' && !m.deleted);
+      if (last) {
+        e.preventDefault();
+        startEdit(last);
+      }
     }
   });
-  input.addEventListener('input', autoGrow);
+  input.addEventListener('input', () => { autoGrow(); maybeSendTyping(); });
   input.addEventListener('paste', (e) => {
     const files = [...(e.clipboardData?.files || [])];
     if (files.length) {
@@ -790,15 +1166,21 @@ function wire() {
     if (!$('#composer').classList.contains('hidden')) sendFiles([...e.dataTransfer.files]);
   });
 
-  $('#messages').addEventListener('scroll', () => { if ($('#messages').scrollTop < 80) loadOlder(); });
+  $('#messages').addEventListener('scroll', () => { closeReactPicker(); if ($('#messages').scrollTop < 80) loadOlder(); });
   $('#lightbox').addEventListener('click', (e) => { if (e.target.id !== 'lightbox-dl') $('#lightbox').classList.add('hidden'); });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#react-picker, [data-act="react"]')) closeReactPicker();
+  });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('#lightbox').classList.contains('hidden')) $('#lightbox').classList.add('hidden');
+    if (e.key !== 'Escape') return;
+    closeReactPicker();
+    if (!$('#lightbox').classList.contains('hidden')) $('#lightbox').classList.add('hidden');
   });
 
   document.addEventListener('visibilitychange', () => { sendUIState(); markRead(); });
   window.addEventListener('focus', () => { sendUIState(); markRead(); });
   window.addEventListener('blur', sendUIState);
+  window.addEventListener('hashchange', openFromHash);
   setInterval(sendUIState, 20000);
   setInterval(() => { if (state.active) renderHeader(); }, 60000); // refresh "last seen"
   document.addEventListener('click', requestWebNotifications, { once: true });
@@ -814,8 +1196,10 @@ async function main() {
   renderMe();
   await loadConvs();
   connectEvents();
-  const last = load('vchat.active');
-  if (last && convById(last) && window.matchMedia('(min-width: 761px)').matches) openConv(last);
+  if (!openFromHash()) {
+    const last = load('vchat.active');
+    if (last && convById(last) && window.matchMedia('(min-width: 761px)').matches) openConv(last);
+  }
   sendUIState();
 }
 

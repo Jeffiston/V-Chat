@@ -37,8 +37,21 @@ fs.writeFileSync(path.join(SP, 'Q4-report.pdf'), Buffer.concat([Buffer.from('%PD
 const users = { Alice: 48801, Bob: 48802, Carol: 48803 };
 const errors = [];
 
-async function open(browser, name, opts = {}) {
+// Records browser notifications instead of showing them.
+const fakeNotifications = () => {
+  window.__notes = [];
+  window.Notification = class {
+    static permission = 'granted';
+    static requestPermission() { return Promise.resolve('granted'); }
+    constructor(title, opts = {}) { Object.assign(this, { title, ...opts }); window.__notes.push(this); }
+    click() { if (this.onclick) this.onclick(); }
+    close() {}
+  };
+};
+
+async function open(browser, name, opts = {}, init) {
   const ctx = await browser.newContext({ viewport: { width: 1180, height: 760 }, deviceScaleFactor: 1, ...opts });
+  if (init) await ctx.addInitScript(init);
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`${name}: pageerror ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${name}: console ${m.text()}`); });
@@ -52,7 +65,7 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
 (async () => {
   const browser = await chromium.launch();
   const alice = await open(browser, 'Alice');
-  const bob = await open(browser, 'Bob');
+  const bob = await open(browser, 'Bob', {}, fakeNotifications);
   const carol = await open(browser, 'Carol');
 
   // Unauthenticated access is locked.
@@ -79,6 +92,66 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await bob.press('#input', 'Enter');
   await alice.waitForSelector('.msg.in .text >> text=book a table');
   console.log('alice: got reply');
+
+  // Read receipts: Bob has the chat open, so Alice's ticks turn blue.
+  await alice.waitForSelector('.msg.out .tick.read', { timeout: 10000 });
+  console.log('alice: read receipt (blue ticks)');
+
+  // Typing indicator.
+  await bob.type('#input', 'typing…', { delay: 30 });
+  await alice.waitForSelector('#chat-sub.typing');
+  console.log('alice: header shows', JSON.stringify(await alice.textContent('#chat-sub')));
+  await bob.fill('#input', '');
+
+  // Reply to Bob's message.
+  const bobMsg = alice.locator('.msg.in', { hasText: 'book a table' });
+  await bobMsg.hover();
+  await bobMsg.locator('[data-act=reply]').click();
+  await alice.waitForSelector('#compose-bar:not(.hidden)');
+  await alice.fill('#input', 'Perfect, thanks!');
+  await alice.press('#input', 'Enter');
+  await bob.waitForSelector('.msg.in .quote >> text=book a table');
+  console.log('bob: sees the reply with quote');
+
+  // Bob reacts to Alice's message.
+  const aliceMsg = bob.locator('.msg.in', { hasText: 'Lunch at 12' });
+  await aliceMsg.hover();
+  await aliceMsg.locator('[data-act=react]').click();
+  await bob.locator('#react-picker button', { hasText: '👍' }).click();
+  await alice.waitForSelector('.msg.out .chip >> text=👍');
+  console.log('alice: sees 👍 reaction');
+
+  // Alice edits her first message.
+  const own = alice.locator('.msg.out', { hasText: 'Lunch at 12' });
+  await own.hover();
+  await own.locator('[data-act=edit]').click();
+  await alice.fill('#input', 'Hi Bob! 👋 Lunch at 12:30?');
+  await alice.press('#input', 'Enter');
+  await bob.waitForSelector('.msg.in .text >> text=Lunch at 12:30?');
+  await bob.waitForSelector('.msg.in .edited');
+  console.log('bob: sees edited message');
+
+  // Delete for everyone.
+  await alice.fill('#input', 'oops, wrong chat');
+  await alice.press('#input', 'Enter');
+  await bob.waitForSelector('.msg.in .text >> text=oops, wrong chat');
+  alice.once('dialog', (d) => d.accept());
+  const oops = alice.locator('.msg.out', { hasText: 'oops, wrong chat' });
+  await oops.hover();
+  await oops.locator('[data-act=delete]').click();
+  await bob.waitForSelector('.msg.in .deleted');
+  console.log('bob: sees "This message was deleted"');
+
+  // Message info lists who read it.
+  const thanks = alice.locator('.msg.out', { hasText: 'Perfect, thanks' });
+  await thanks.hover();
+  await thanks.locator('[data-act=info]').click();
+  await alice.waitForSelector('#dlg-msginfo[open] .pname >> text=Bob');
+  console.log('alice: message info shows Bob read it');
+  await alice.locator('#dlg-msginfo [data-close]').click();
+  await alice.mouse.move(5, 5);
+  await alice.waitForTimeout(300);
+  await alice.screenshot({ path: path.join(shots, '10-alice-dm-features.png') });
 
   // Alice creates a group with Bob and Carol.
   await alice.click('#new-group');
@@ -133,6 +206,18 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await bob.waitForSelector('#lightbox:not(.hidden)');
   await bob.screenshot({ path: path.join(shots, '6-bob-lightbox.png') });
   await bob.keyboard.press('Escape');
+
+  // Browser notification with click-through: Bob is in the group chat when
+  // Alice messages him directly.
+  await conv(alice, 'Bob').click();
+  await alice.fill('#input', 'ping from Alice');
+  await alice.press('#input', 'Enter');
+  await bob.waitForFunction(() => window.__notes.some((n) => n.body === 'ping from Alice'));
+  const note = await bob.evaluate(() => { const n = window.__notes.find((x) => x.body === 'ping from Alice'); return { title: n.title, tag: n.tag }; });
+  console.log('bob: browser notification', JSON.stringify(note));
+  await bob.evaluate(() => window.__notes.find((x) => x.body === 'ping from Alice').click());
+  await bob.waitForSelector('#chat-name >> text=Alice');
+  console.log('bob: clicking the notification opened the chat with Alice');
 
   // Dark mode + narrow (phone-width) layout.
   const dark = await open(browser, 'Bob', { colorScheme: 'dark' });

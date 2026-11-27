@@ -56,6 +56,12 @@
       </header>
       <div class="messages" id="messages" tabindex="0"></div>
       <div class="notice hidden" id="composer-notice"></div>
+      <div class="compose-bar hidden" id="compose-bar">
+        <div class="cb-text"><span id="cb-title" class="cb-title"></span><span id="cb-preview" class="cb-preview"></span></div>
+        <button type="button" class="icon-btn" id="cb-close" title="Cancel (Esc)" aria-label="Cancel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.3 5.7 16.9 4.3 12 9.2 7.1 4.3 5.7 5.7 10.6 12l-4.9 4.9 1.4 1.4 4.9-4.9 4.9 4.9 1.4-1.4-4.9-4.9z"/></svg>
+        </button>
+      </div>
       <form class="composer" id="composer" autocomplete="off">
         <button type="button" class="icon-btn" id="attach" title="Send a file or photo" aria-label="Attach file">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5Z"/></svg>
@@ -116,6 +122,9 @@
     </label>
     <label class="check"><input type="checkbox" id="set-notify"> Show pop-up notifications for new messages</label>
     <label class="check"><input type="checkbox" id="set-preview"> Show message text in notifications</label>
+    <label class="check"><input type="checkbox" id="set-receipts"> Send read receipts (blue ticks)</label>
+    <label class="check" id="set-autostart-row"><input type="checkbox" id="set-autostart"> <span id="set-autostart-label">Start V-Chat when I sign in</span></label>
+    <div class="browser-notify" id="browser-notify"></div>
     <dl class="about" id="about"></dl>
     <div class="actions">
       <button type="button" class="btn" data-close>Cancel</button>
@@ -124,6 +133,15 @@
   </form>
 </dialog>
 
+<dialog id="dlg-msginfo" class="dlg">
+  <div>
+    <h2>Message info</h2>
+    <div class="field"><span>Read by</span><div id="msginfo-list" class="people"></div></div>
+    <div class="actions"><button type="button" class="btn primary" data-close>Close</button></div>
+  </div>
+</dialog>
+
+<div id="react-picker" class="react-picker hidden" role="menu" aria-label="React"></div>
 <div id="lightbox" class="lightbox hidden" role="dialog" aria-label="Photo">
   <img id="lightbox-img" alt="">
   <a id="lightbox-dl" class="btn" download>Download</a>

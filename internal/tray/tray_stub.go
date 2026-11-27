@@ -17,5 +17,6 @@ func (t *Tray) Quit() {
 	}
 }
 
-func (t *Tray) applyUnread(int) {}
-func (t *Tray) applyMuted(bool) {}
+func (t *Tray) applyUnread(int)     {}
+func (t *Tray) applyMuted(bool)     {}
+func (t *Tray) applyAutostart(bool) {}

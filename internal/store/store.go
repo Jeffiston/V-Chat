@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver
@@ -62,16 +63,41 @@ type FileMeta struct {
 
 // Message is a chat message (or system notice) in a conversation.
 type Message struct {
-	ID      string    `json:"id"`
-	Conv    string    `json:"conv"`
-	From    string    `json:"from"`
-	TS      int64     `json:"ts"`     // local ordering time, unix ms
-	SentAt  int64     `json:"sentAt"` // sender's clock, unix ms
-	Kind    string    `json:"kind"`   // text | file | system
-	Text    string    `json:"text"`
-	File    *FileMeta `json:"file,omitempty"`
-	Pending int       `json:"-"` // outgoing: recipients not yet delivered
-	Read    bool      `json:"read"`
+	ID         string    `json:"id"`
+	Conv       string    `json:"conv"`
+	From       string    `json:"from"`
+	TS         int64     `json:"ts"`     // local ordering time, unix ms
+	SentAt     int64     `json:"sentAt"` // sender's clock, unix ms
+	Kind       string    `json:"kind"`   // text | file | system
+	Text       string    `json:"text"`
+	File       *FileMeta `json:"file,omitempty"`
+	ReplyTo    string    `json:"replyTo,omitempty"`  // id of the quoted message
+	EditedAt   int64     `json:"editedAt,omitempty"` // sender's clock of the last edit
+	Deleted    bool      `json:"deleted,omitempty"`  // deleted for everyone
+	Pending    int       `json:"-"`                  // outgoing: recipients not yet delivered
+	Recipients int       `json:"-"`                  // outgoing: number of recipients
+	ReadCount  int       `json:"-"`                  // outgoing: recipients who read it
+	Read       bool      `json:"read"`
+}
+
+// Reaction is one user's emoji reaction to a message.
+type Reaction struct {
+	MsgID string `json:"-"`
+	User  string `json:"user"`
+	Emoji string `json:"emoji"`
+	TS    int64  `json:"ts"`
+}
+
+// Receipt records that a peer read one of our messages.
+type Receipt struct {
+	Peer string `json:"peer"`
+	TS   int64  `json:"ts"`
+}
+
+// MsgRef identifies a message and its sender.
+type MsgRef struct {
+	ID     string
+	Sender string
 }
 
 // OutboxItem is one pending delivery of a payload to a peer.
@@ -121,6 +147,50 @@ CREATE TABLE IF NOT EXISTS outbox(
 CREATE INDEX IF NOT EXISTS idx_outbox_peer ON outbox(peer, seq);
 `
 
+// migrations upgrade the schema; migrations[i] moves user_version i -> i+1.
+// Never edit an existing entry: databases in the field have already run it.
+var migrations = []string{
+	// v1 -> v2: replies, edits, deletes, read receipts, reactions.
+	`ALTER TABLE messages ADD COLUMN reply_to TEXT NOT NULL DEFAULT '';
+	ALTER TABLE messages ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE messages ADD COLUMN recipients INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE messages ADD COLUMN read_count INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE IF NOT EXISTS reactions(
+		msg_id TEXT NOT NULL, user TEXT NOT NULL, emoji TEXT NOT NULL, ts INTEGER NOT NULL,
+		PRIMARY KEY(msg_id, user)
+	);
+	CREATE TABLE IF NOT EXISTS receipts(
+		msg_id TEXT NOT NULL, peer TEXT NOT NULL, ts INTEGER NOT NULL,
+		PRIMARY KEY(msg_id, peer)
+	);`,
+}
+
+func migrate(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	for ; version < len(migrations); version++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migrations[version]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", version+1, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Open opens (or creates) the database at path.
 func Open(path string) (*Store, error) {
 	q := url.Values{}
@@ -135,6 +205,10 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
+	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade database: %w", err)
 	}
 	return &Store{db: db}, nil
 }
@@ -238,7 +312,8 @@ func (s *Store) Groups() ([]Group, error) {
 
 // ---- messages ----
 
-const msgCols = `id,conv,sender,ts,sent_at,kind,text,file_hash,file_name,file_size,file_mime,pending,read`
+const msgCols = `id,conv,sender,ts,sent_at,kind,text,file_hash,file_name,file_size,file_mime,pending,read,` +
+	`reply_to,edited_at,deleted,recipients,read_count`
 
 type scanner interface{ Scan(...any) error }
 
@@ -246,10 +321,12 @@ func scanMessage(r scanner) (*Message, error) {
 	var m Message
 	var fh, fn, fm string
 	var fs int64
-	var read int
-	if err := r.Scan(&m.ID, &m.Conv, &m.From, &m.TS, &m.SentAt, &m.Kind, &m.Text, &fh, &fn, &fs, &fm, &m.Pending, &read); err != nil {
+	var read, deleted int
+	if err := r.Scan(&m.ID, &m.Conv, &m.From, &m.TS, &m.SentAt, &m.Kind, &m.Text, &fh, &fn, &fs, &fm, &m.Pending, &read,
+		&m.ReplyTo, &m.EditedAt, &deleted, &m.Recipients, &m.ReadCount); err != nil {
 		return nil, err
 	}
+	m.Deleted = deleted != 0
 	if fh != "" {
 		m.File = &FileMeta{Hash: fh, Name: fn, Size: fs, Mime: fm}
 	}
@@ -269,8 +346,13 @@ func (s *Store) InsertMessage(m *Message) (bool, error) {
 	if m.Read {
 		read = 1
 	}
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Conv, m.From, m.TS, m.SentAt, m.Kind, m.Text, fh, fn, fs, fm, m.Pending, read)
+	deleted := 0
+	if m.Deleted {
+		deleted = 1
+	}
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Conv, m.From, m.TS, m.SentAt, m.Kind, m.Text, fh, fn, fs, fm, m.Pending, read,
+		m.ReplyTo, m.EditedAt, deleted, m.Recipients, m.ReadCount)
 	if err != nil {
 		return false, err
 	}
@@ -329,13 +411,135 @@ func (s *Store) DecPending(id string) (int, error) {
 	return n, err
 }
 
-// MarkRead marks all messages of conv as read and returns how many changed.
-func (s *Store) MarkRead(conv string) (int64, error) {
-	res, err := s.db.Exec(`UPDATE messages SET read=1 WHERE conv=? AND read=0`, conv)
+// MarkRead marks all messages of conv as read and returns the messages that
+// were unread (so read receipts can be sent to their senders).
+func (s *Store) MarkRead(conv string) ([]MsgRef, error) {
+	rows, err := s.db.Query(`SELECT id, sender FROM messages WHERE conv=? AND read=0`, conv)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return res.RowsAffected()
+	var out []MsgRef
+	for rows.Next() {
+		var r MsgRef
+		if err := rows.Scan(&r.ID, &r.Sender); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	rows.Close()
+	if len(out) == 0 {
+		return nil, rows.Err()
+	}
+	_, err = s.db.Exec(`UPDATE messages SET read=1 WHERE conv=? AND read=0`, conv)
+	return out, err
+}
+
+// EditMessage replaces the text of a message if editedAt is newer than the
+// last edit. It reports whether the message changed.
+func (s *Store) EditMessage(id, text string, editedAt int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE messages SET text=?, edited_at=? WHERE id=? AND deleted=0 AND edited_at<?`, text, editedAt, id, editedAt)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// DeleteMessage blanks a message (text, attachment, reactions) and marks it
+// deleted. It reports whether the message changed.
+func (s *Store) DeleteMessage(id string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE messages SET deleted=1, text='', file_hash='', file_name='', file_size=0, file_mime=''
+		WHERE id=? AND deleted=0`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 1 {
+		_, err = s.db.Exec(`DELETE FROM reactions WHERE msg_id=?`, id)
+	}
+	return n == 1, err
+}
+
+// ---- reactions ----
+
+// SetReaction sets (or, with an empty emoji, removes) user's reaction to a
+// message. It reports whether anything changed.
+func (s *Store) SetReaction(msgID, user, emoji string, ts int64) (bool, error) {
+	var res sql.Result
+	var err error
+	if emoji == "" {
+		res, err = s.db.Exec(`DELETE FROM reactions WHERE msg_id=? AND user=?`, msgID, user)
+	} else {
+		res, err = s.db.Exec(`INSERT INTO reactions(msg_id,user,emoji,ts) VALUES(?,?,?,?)
+			ON CONFLICT(msg_id,user) DO UPDATE SET emoji=excluded.emoji, ts=excluded.ts WHERE emoji<>excluded.emoji`,
+			msgID, user, emoji, ts)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// Reactions returns the reactions of the given messages, keyed by message id.
+func (s *Store) Reactions(ids []string) (map[string][]Reaction, error) {
+	out := map[string][]Reaction{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.Query(`SELECT msg_id,user,emoji,ts FROM reactions WHERE msg_id IN (?`+
+		strings.Repeat(",?", len(ids)-1)+`) ORDER BY ts`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r Reaction
+		if err := rows.Scan(&r.MsgID, &r.User, &r.Emoji, &r.TS); err != nil {
+			return nil, err
+		}
+		out[r.MsgID] = append(out[r.MsgID], r)
+	}
+	return out, rows.Err()
+}
+
+// ---- read receipts ----
+
+// AddReadReceipt records that peer has read one of our messages. It reports
+// whether this receipt is new.
+func (s *Store) AddReadReceipt(msgID, peer string, ts int64) (bool, error) {
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO receipts(msg_id,peer,ts) VALUES(?,?,?)`, msgID, peer, ts)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	_, err = s.db.Exec(`UPDATE messages SET read_count = read_count + 1 WHERE id=?`, msgID)
+	return true, err
+}
+
+// ReadBy returns who has read a message, oldest first.
+func (s *Store) ReadBy(msgID string) ([]Receipt, error) {
+	rows, err := s.db.Query(`SELECT peer, ts FROM receipts WHERE msg_id=? ORDER BY ts`, msgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Receipt
+	for rows.Next() {
+		var r Receipt
+		if err := rows.Scan(&r.Peer, &r.TS); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // ConvStats returns the last message and unread count per conversation.
@@ -377,8 +581,11 @@ func (s *Store) ConvStats() (map[string]*ConvStat, error) {
 }
 
 func prefixCols(p string) string {
-	return p + ".id," + p + ".conv," + p + ".sender," + p + ".ts," + p + ".sent_at," + p + ".kind," + p + ".text," +
-		p + ".file_hash," + p + ".file_name," + p + ".file_size," + p + ".file_mime," + p + ".pending," + p + ".read"
+	cols := strings.Split(msgCols, ",")
+	for i, c := range cols {
+		cols[i] = p + "." + c
+	}
+	return strings.Join(cols, ",")
 }
 
 // UnreadTotal returns the number of unread messages across all conversations.

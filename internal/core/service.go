@@ -5,6 +5,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"sort"
@@ -21,18 +22,25 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.1.0-dev"
+var Version = "0.2.0-dev"
 
-// Notifier shows desktop notifications and the unread badge (tray).
+// Notifier shows desktop notifications and the unread badge (tray). conv is
+// the conversation to open when the notification is clicked.
 type Notifier interface {
-	Notify(title, body string)
+	Notify(title, body, conv string)
 	SetUnread(n int)
 }
 
 type nopNotifier struct{}
 
-func (nopNotifier) Notify(string, string) {}
-func (nopNotifier) SetUnread(int)         {}
+func (nopNotifier) Notify(string, string, string) {}
+func (nopNotifier) SetUnread(int)                 {}
+
+// Autostarter registers the app to start at sign-in.
+type Autostarter interface {
+	Enabled() bool
+	SetEnabled(on bool) error
+}
 
 // Options configures a Service.
 type Options struct {
@@ -42,20 +50,22 @@ type Options struct {
 	Blobs         *BlobStore
 	Client        *p2p.Client
 	P2PPort       int
+	Autostart     Autostarter // nil if starting at sign-in is not available
 	OnlineTimeout time.Duration
 	Logf          func(format string, args ...any)
 }
 
 // Service is the heart of V-Chat.
 type Service struct {
-	cfg     *config.Config
-	id      *identity.Identity
-	st      *store.Store
-	blobs   *BlobStore
-	client  *p2p.Client
-	p2pPort int
-	timeout time.Duration
-	logf    func(string, ...any)
+	cfg       *config.Config
+	id        *identity.Identity
+	st        *store.Store
+	blobs     *BlobStore
+	client    *p2p.Client
+	p2pPort   int
+	autostart Autostarter
+	timeout   time.Duration
+	logf      func(string, ...any)
 
 	// Bus delivers live events to UI clients.
 	Bus *Bus
@@ -66,14 +76,17 @@ type Service struct {
 	announce func()
 	online   map[string]time.Time
 	ui       uiState
+	uiConns  int // connected UI event streams
 	workers  map[string]*worker
 	lastTS   int64
+	typingAt map[string]time.Time // conv -> last typing notice we sent
 }
 
 type uiState struct {
-	visible bool
-	conv    string
-	at      time.Time
+	visible   bool
+	conv      string
+	webNotify bool // the UI can show browser notifications
+	at        time.Time
 }
 
 type worker struct {
@@ -100,20 +113,22 @@ func New(o Options) *Service {
 		o.Logf = func(string, ...any) {}
 	}
 	return &Service{
-		cfg:      o.Config,
-		id:       o.Identity,
-		st:       o.Store,
-		blobs:    o.Blobs,
-		client:   o.Client,
-		p2pPort:  o.P2PPort,
-		timeout:  o.OnlineTimeout,
-		logf:     o.Logf,
-		Bus:      NewBus(),
-		ctx:      context.Background(),
-		notifier: nopNotifier{},
-		announce: func() {},
-		online:   map[string]time.Time{},
-		workers:  map[string]*worker{},
+		cfg:       o.Config,
+		id:        o.Identity,
+		st:        o.Store,
+		blobs:     o.Blobs,
+		client:    o.Client,
+		p2pPort:   o.P2PPort,
+		autostart: o.Autostart,
+		timeout:   o.OnlineTimeout,
+		logf:      o.Logf,
+		Bus:       NewBus(),
+		ctx:       context.Background(),
+		notifier:  nopNotifier{},
+		announce:  func() {},
+		online:    map[string]time.Time{},
+		workers:   map[string]*worker{},
+		typingAt:  map[string]time.Time{},
 	}
 }
 
@@ -262,12 +277,51 @@ func (s *Service) publishPeer(p store.Peer) {
 
 // ---- UI state & settings ----
 
-// SetUIState records whether the web UI is visible and which chat is open;
-// notifications for a chat the user is looking at are suppressed.
-func (s *Service) SetUIState(visible bool, conv string) {
+// SetUIState records whether the web UI is visible, which chat is open and
+// whether it can show browser notifications. Notifications for a chat the
+// user is looking at are suppressed.
+func (s *Service) SetUIState(visible bool, conv string, webNotify bool) {
 	s.mu.Lock()
-	s.ui = uiState{visible: visible, conv: conv, at: time.Now()}
+	s.ui = uiState{visible: visible, conv: conv, webNotify: webNotify, at: time.Now()}
 	s.mu.Unlock()
+}
+
+// AttachUI registers a connected UI event stream; call the returned function
+// when it disconnects.
+func (s *Service) AttachUI() (detach func()) {
+	s.mu.Lock()
+	s.uiConns++
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			s.uiConns--
+			s.mu.Unlock()
+		})
+	}
+}
+
+// Notification is shown by the UI (browser notification) when it is open.
+type Notification struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Conv  string `json:"conv"`
+}
+
+// notify shows a notification. When a chat window is open and allowed to
+// show browser notifications, the window shows it (clicking it focuses the
+// window on the right chat); otherwise the tray shows a native one.
+func (s *Service) notify(title, body, conv string) {
+	s.mu.Lock()
+	viaUI := s.uiConns > 0 && s.ui.webNotify
+	n := s.notifier
+	s.mu.Unlock()
+	if viaUI {
+		s.Bus.Publish(Event{Type: "notify", Data: Notification{Title: title, Body: body, Conv: conv}})
+		return
+	}
+	go n.Notify(title, body, conv)
 }
 
 func (s *Service) uiWatching(conv string) bool {
@@ -287,18 +341,28 @@ type Me struct {
 	Version       string   `json:"version"`
 	Notifications bool     `json:"notifications"`
 	NotifyPreview bool     `json:"notifyPreview"`
+	ReadReceipts  bool     `json:"readReceipts"`
 	MaxFileMB     int      `json:"maxFileMB"`
+	// Autostart reports whether V-Chat starts at sign-in; AutostartAvailable
+	// is false when it cannot be configured (e.g. a "go run" build).
+	Autostart          bool `json:"autostart"`
+	AutostartAvailable bool `json:"autostartAvailable"`
 }
 
 // Me returns information about the local user.
 func (s *Service) Me() Me {
 	c := s.cfg.Get()
 	host, _ := os.Hostname()
-	return Me{
+	me := Me{
 		ID: s.id.ID, Name: c.Name, Host: host, OS: runtime.GOOS, Addrs: discovery.LocalIPv4s(),
 		P2PPort: s.p2pPort, Version: Version, Notifications: c.Notifications, NotifyPreview: c.NotifyPreview,
-		MaxFileMB: c.MaxFileMB,
+		ReadReceipts: c.ReadReceipts, MaxFileMB: c.MaxFileMB,
 	}
+	if s.autostart != nil {
+		me.AutostartAvailable = true
+		me.Autostart = s.autostart.Enabled()
+	}
+	return me
 }
 
 // Announcement returns the fields discovery puts in our announcements.
@@ -312,6 +376,8 @@ type SettingsUpdate struct {
 	Name          *string `json:"name"`
 	Notifications *bool   `json:"notifications"`
 	NotifyPreview *bool   `json:"notifyPreview"`
+	ReadReceipts  *bool   `json:"readReceipts"`
+	Autostart     *bool   `json:"autostart"`
 }
 
 // UpdateSettings applies a settings change.
@@ -335,9 +401,17 @@ func (s *Service) UpdateSettings(u SettingsUpdate) (Me, error) {
 		if u.NotifyPreview != nil {
 			c.NotifyPreview = *u.NotifyPreview
 		}
+		if u.ReadReceipts != nil {
+			c.ReadReceipts = *u.ReadReceipts
+		}
 	})
 	if err != nil {
 		return Me{}, err
+	}
+	if u.Autostart != nil && s.autostart != nil && *u.Autostart != s.autostart.Enabled() {
+		if err := s.autostart.SetEnabled(*u.Autostart); err != nil {
+			return Me{}, fmt.Errorf("start at sign-in: %w", err)
+		}
 	}
 	if nameChanged {
 		s.mu.Lock()
@@ -414,24 +488,98 @@ func (s *Service) groupView(g *store.Group) *GroupView {
 // MessageView is a message as shown in the UI.
 type MessageView struct {
 	store.Message
+	FromName  string         `json:"fromName"`
+	Mine      bool           `json:"mine"`
+	Status    string         `json:"status,omitempty"` // sent | delivered | read (own messages)
+	Reply     *ReplyView     `json:"reply,omitempty"`
+	Reactions []ReactionView `json:"reactions,omitempty"`
+}
+
+// ReplyView is the quoted message shown above a reply.
+type ReplyView struct {
+	ID       string `json:"id"`
+	From     string `json:"from"`
 	FromName string `json:"fromName"`
 	Mine     bool   `json:"mine"`
-	Status   string `json:"status,omitempty"` // sent | delivered (own messages)
+	Preview  string `json:"preview"`
+	Missing  bool   `json:"missing,omitempty"`
+}
+
+// ReactionView aggregates one emoji's reactions on a message.
+type ReactionView struct {
+	Emoji string   `json:"emoji"`
+	Count int      `json:"count"`
+	Mine  bool     `json:"mine"`
+	Names []string `json:"names"`
 }
 
 func (s *Service) messageView(m store.Message) MessageView {
-	v := MessageView{Message: m, Mine: m.From == s.id.ID}
-	if m.Kind != KindSystem {
-		v.FromName = s.nameOf(m.From, false)
+	return s.messageViews([]store.Message{m})[0]
+}
+
+// messageViews builds UI views, loading reactions for all messages at once.
+func (s *Service) messageViews(ms []store.Message) []MessageView {
+	ids := make([]string, 0, len(ms))
+	for _, m := range ms {
+		ids = append(ids, m.ID)
 	}
-	if v.Mine && m.Kind != KindSystem {
-		if m.Pending > 0 {
-			v.Status = "sent"
-		} else {
-			v.Status = "delivered"
+	reactions, err := s.st.Reactions(ids)
+	if err != nil {
+		s.logf("store: %v", err)
+	}
+	out := make([]MessageView, 0, len(ms))
+	for _, m := range ms {
+		v := MessageView{Message: m, Mine: m.From == s.id.ID}
+		if m.Kind != KindSystem {
+			v.FromName = s.nameOf(m.From, false)
+		}
+		if v.Mine && m.Kind != KindSystem && !m.Deleted {
+			v.Status = messageStatus(&m)
+		}
+		if m.ReplyTo != "" && !m.Deleted {
+			v.Reply = s.replyView(m.ReplyTo)
+		}
+		v.Reactions = s.reactionViews(reactions[m.ID])
+		out = append(out, v)
+	}
+	return out
+}
+
+func messageStatus(m *store.Message) string {
+	switch {
+	case m.Pending > 0:
+		return "sent"
+	case m.Recipients > 0 && m.ReadCount >= m.Recipients:
+		return "read"
+	}
+	return "delivered"
+}
+
+func (s *Service) replyView(id string) *ReplyView {
+	q, err := s.st.Message(id)
+	if err != nil || q == nil {
+		return &ReplyView{ID: id, Missing: true, Preview: "Original message is not available"}
+	}
+	return &ReplyView{ID: id, From: q.From, FromName: s.nameOf(q.From, false), Mine: q.From == s.id.ID, Preview: Preview(q)}
+}
+
+func (s *Service) reactionViews(rs []store.Reaction) []ReactionView {
+	var out []ReactionView
+	idx := map[string]int{}
+	for _, r := range rs {
+		i, ok := idx[r.Emoji]
+		if !ok {
+			i = len(out)
+			idx[r.Emoji] = i
+			out = append(out, ReactionView{Emoji: r.Emoji})
+		}
+		out[i].Count++
+		out[i].Names = append(out[i].Names, s.nameOf(r.User, true))
+		if r.User == s.id.ID {
+			out[i].Mine = true
 		}
 	}
-	return v
+	return out
 }
 
 // ConvView is a conversation in the chat list.
@@ -522,21 +670,18 @@ func (s *Service) Messages(conv string, before int64, limit int) ([]MessageView,
 	if err != nil {
 		return nil, err
 	}
-	out := make([]MessageView, 0, len(ms))
-	for _, m := range ms {
-		out = append(out, s.messageView(m))
-	}
-	return out, nil
+	return s.messageViews(ms), nil
 }
 
-// MarkRead marks a conversation as read.
+// MarkRead marks a conversation as read and sends read receipts.
 func (s *Service) MarkRead(conv string) error {
-	n, err := s.st.MarkRead(conv)
+	refs, err := s.st.MarkRead(conv)
 	if err != nil {
 		return err
 	}
-	if n > 0 {
+	if len(refs) > 0 {
 		s.publishUnread()
+		s.sendReadReceipts(refs)
 	}
 	return nil
 }

@@ -309,7 +309,9 @@ svg { width: 22px; height: 22px; fill: currentColor; flex: none; }
   white-space: nowrap;
 }
 .tick { width: 16px; height: 16px; }
-.tick.delivered { color: var(--tick); }
+.tick.read { color: var(--tick); }
+.edited { font-style: italic; }
+.deleted { font-style: italic; color: var(--muted); }
 .media {
   display: block;
   max-width: 100%;
@@ -478,6 +480,113 @@ label.person:hover { background: var(--hover); }
 .toast.error { background: var(--danger); }
 .locked { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; text-align: center; background: var(--bg); color: var(--muted); padding: 24px; }
 .locked h1 { color: var(--text); font-size: 22px; }
+
+/* ---------- message actions, replies, reactions ---------- */
+.msg { position: relative; align-items: center; gap: 4px; }
+.msg.out { flex-direction: row-reverse; justify-content: flex-start; }
+.actions-bar {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.msg:hover .actions-bar, .msg.show-actions .actions-bar, .actions-bar:focus-within { opacity: 1; pointer-events: auto; }
+.actions-bar button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.actions-bar button:hover { background: var(--hover); color: var(--text); }
+.actions-bar svg { width: 17px; height: 17px; }
+@media (hover: none) { .actions-bar { display: none; } .msg.show-actions .actions-bar { display: flex; } }
+
+.quote {
+  display: block;
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 4px 8px;
+  border: 0;
+  border-left: 3px solid hsl(var(--hue, 215) 60% 50%);
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.13);
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.quote .qname { display: block; font-weight: 600; color: hsl(var(--hue, 215) 60% 45%); }
+@media (prefers-color-scheme: dark) { .quote .qname { color: hsl(var(--hue, 215) 70% 70%); } }
+.quote .qtext { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px; }
+.msg.flash .bubble { animation: flash 1.2s ease-out; }
+@keyframes flash { 0%, 30% { box-shadow: 0 0 0 3px var(--primary); } 100% { box-shadow: var(--shadow); } }
+
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.chip.mine { border-color: var(--primary); background: var(--active); }
+.chip b { font-weight: 600; font-size: 12px; color: var(--muted); }
+
+.react-picker {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 24px;
+  background: var(--panel);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2);
+}
+.react-picker button {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  font-size: 21px;
+  cursor: pointer;
+  transition: transform 0.1s;
+}
+.react-picker button:hover { transform: scale(1.25); background: var(--hover); }
+.react-picker button.mine { background: var(--active); }
+
+.compose-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 0 16px;
+  background: var(--panel-2);
+  border-top: 1px solid var(--border);
+}
+.cb-text { flex: 1; min-width: 0; padding: 4px 10px; border-left: 3px solid var(--primary); border-radius: 4px; background: var(--panel); }
+.cb-title { display: block; font-size: 12.5px; font-weight: 600; color: var(--primary); }
+.cb-preview { display: block; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compose-bar + .composer { border-top: 0; }
+.typing { color: var(--online) !important; font-style: italic; }
+.browser-notify { font-size: 13px; color: var(--muted); margin: 6px 0; display: flex; align-items: center; gap: 8px; }
+.progress { display: block; height: 3px; margin-top: 6px; border-radius: 2px; background: rgba(255,255,255,.25); overflow: hidden; }
+.progress i { display: block; height: 100%; width: 0; background: #fff; transition: width .15s; }
 
 /* ---------- narrow screens ---------- */
 @media (max-width: 760px) {

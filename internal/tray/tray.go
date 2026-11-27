@@ -12,23 +12,29 @@ import (
 
 // Options configures the tray.
 type Options struct {
-	OnOpen   func()     // open the web UI
-	OnQuit   func()     // quit the application
-	SetMuted func(bool) // toggle notifications
-	IconPath string     // PNG file used as notification icon
-	Logf     func(string, ...any)
+	OnOpen     func()            // open the web UI
+	OnOpenConv func(conv string) // open the web UI on a chat (notification clicked)
+	OnQuit     func()            // quit the application
+	SetMuted   func(bool)        // toggle notifications
+	// SetAutostart toggles starting at sign-in; nil hides the menu item.
+	SetAutostart func(bool)
+	IconPath     string // PNG file used as notification icon
+	Logf         func(string, ...any)
 }
 
 // Tray is the tray icon plus notifier. It implements core.Notifier.
 type Tray struct {
 	opts Options
 
-	mu      sync.Mutex
-	unread  int
-	muted   bool
-	ready   bool
-	lastErr time.Time
-	quit    chan struct{}
+	mu        sync.Mutex
+	unread    int
+	muted     bool
+	autostart bool
+	ready     bool
+	lastErr   time.Time
+	quit      chan struct{}
+
+	notifyMu sync.Mutex // serializes native notification calls
 }
 
 // New creates a tray (call Run to show it).
@@ -40,9 +46,13 @@ func New(o Options) *Tray {
 	return &Tray{opts: o, quit: make(chan struct{})}
 }
 
-// Notify shows a desktop notification.
-func (t *Tray) Notify(title, body string) {
-	if err := beeep.Notify(title, body, t.opts.IconPath); err != nil {
+// Notify shows a desktop notification; clicking it opens conv (where the
+// platform supports it).
+func (t *Tray) Notify(title, body, conv string) {
+	t.notifyMu.Lock()
+	err := t.nativeNotify(title, body, conv)
+	t.notifyMu.Unlock()
+	if err != nil {
 		t.mu.Lock()
 		report := time.Since(t.lastErr) > time.Minute
 		if report {
@@ -74,6 +84,17 @@ func (t *Tray) SyncMuted(muted bool) {
 	t.mu.Unlock()
 	if ready {
 		t.applyMuted(muted)
+	}
+}
+
+// SyncAutostart updates the "Start with Windows / at login" checkbox.
+func (t *Tray) SyncAutostart(on bool) {
+	t.mu.Lock()
+	t.autostart = on
+	ready := t.ready
+	t.mu.Unlock()
+	if ready {
+		t.applyAutostart(on)
 	}
 }
 

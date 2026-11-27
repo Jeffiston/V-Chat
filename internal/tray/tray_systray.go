@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	iconNormal []byte
-	iconUnread []byte
-	muteItem   *systray.MenuItem
+	iconNormal    []byte
+	iconUnread    []byte
+	muteItem      *systray.MenuItem
+	autostartItem *systray.MenuItem
 )
 
 func init() {
@@ -64,6 +65,18 @@ func (t *Tray) onReady() {
 	muted := t.muted
 	t.mu.Unlock()
 	muteItem = systray.AddMenuItemCheckbox("Mute notifications", "Do not show pop-ups for new messages", muted)
+	autostartClicked := make(<-chan struct{})
+	if t.opts.SetAutostart != nil {
+		label := "Start at login"
+		if runtime.GOOS == "windows" {
+			label = "Start with Windows"
+		}
+		t.mu.Lock()
+		on := t.autostart
+		t.mu.Unlock()
+		autostartItem = systray.AddMenuItemCheckbox(label, "Start V-Chat automatically when you sign in", on)
+		autostartClicked = autostartItem.ClickedCh
+	}
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Quit V-Chat", "Stop V-Chat (you will appear offline)")
 	systray.SetOnTapped(func() {
@@ -91,6 +104,10 @@ func (t *Tray) onReady() {
 				if t.opts.SetMuted != nil {
 					t.opts.SetMuted(m)
 				}
+			case <-autostartClicked:
+				on := !autostartItem.Checked()
+				t.applyAutostart(on)
+				t.opts.SetAutostart(on)
 			case <-quit.ClickedCh:
 				if t.opts.OnQuit != nil {
 					t.opts.OnQuit()
@@ -108,6 +125,17 @@ func (t *Tray) applyUnread(n int) {
 		systray.SetIcon(iconNormal)
 	}
 	systray.SetTooltip(tooltip(n))
+}
+
+func (t *Tray) applyAutostart(on bool) {
+	if autostartItem == nil {
+		return
+	}
+	if on {
+		autostartItem.Check()
+	} else {
+		autostartItem.Uncheck()
+	}
 }
 
 func (t *Tray) applyMuted(m bool) {

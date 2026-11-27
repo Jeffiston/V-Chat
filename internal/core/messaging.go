@@ -28,19 +28,31 @@ const MaxTextLen = 32 * 1024
 
 // envelope is the unit delivered to a peer's inbox.
 type envelope struct {
-	Type  string       `json:"type"` // msg | group
+	Type  string       `json:"type"` // msg | group | read | typing | react | edit | delete
 	Name  string       `json:"name"` // sender's display name
 	Msg   *wireMsg     `json:"msg,omitempty"`
 	Group *store.Group `json:"group,omitempty"`
+	Op    *wireOp      `json:"op,omitempty"`
 }
 
 type wireMsg struct {
-	ID     string          `json:"id"`
-	Group  string          `json:"group,omitempty"`
-	SentAt int64           `json:"sentAt"`
-	Kind   string          `json:"kind"`
-	Text   string          `json:"text,omitempty"`
-	File   *store.FileMeta `json:"file,omitempty"`
+	ID      string          `json:"id"`
+	Group   string          `json:"group,omitempty"`
+	SentAt  int64           `json:"sentAt"`
+	Kind    string          `json:"kind"`
+	Text    string          `json:"text,omitempty"`
+	File    *store.FileMeta `json:"file,omitempty"`
+	ReplyTo string          `json:"replyTo,omitempty"`
+}
+
+// wireOp carries the small operations on existing messages and chats.
+type wireOp struct {
+	IDs   []string `json:"ids,omitempty"`   // read: messages that were read
+	ID    string   `json:"id,omitempty"`    // react / edit / delete: target message
+	Group string   `json:"group,omitempty"` // typing / react: group id ("" for a direct chat)
+	Emoji string   `json:"emoji,omitempty"` // react ("" removes the reaction)
+	Text  string   `json:"text,omitempty"`  // edit
+	At    int64    `json:"at,omitempty"`    // react / edit: sender's clock
 }
 
 // recipients returns the peers a message in conv must be delivered to.
@@ -80,23 +92,36 @@ func (s *Service) recipients(conv string) (to []string, groupID string, err erro
 	return to, g.ID, nil
 }
 
-// SendText sends a text message to a conversation.
-func (s *Service) SendText(conv, text string) (*MessageView, error) {
+// cleanText validates and normalizes message text.
+func cleanText(text string, allowEmpty bool) (string, bool) {
 	text = strings.TrimRight(text, " \t\r\n")
-	if strings.TrimSpace(text) == "" || len(text) > MaxTextLen || !utf8.ValidString(text) {
+	if (!allowEmpty && strings.TrimSpace(text) == "") || len(text) > MaxTextLen || !utf8.ValidString(text) {
+		return "", false
+	}
+	return text, true
+}
+
+// SendText sends a text message to a conversation, optionally as a reply.
+func (s *Service) SendText(conv, text, replyTo string) (*MessageView, error) {
+	text, ok := cleanText(text, false)
+	if !ok {
 		return nil, ErrBadRequest
 	}
-	return s.send(conv, &store.Message{Kind: KindText, Text: text})
+	return s.send(conv, &store.Message{Kind: KindText, Text: text, ReplyTo: replyTo})
 }
 
 // SendFile stores the content of r as an attachment and sends it with an
-// optional caption.
-func (s *Service) SendFile(conv, caption, name, mimeType string, r io.Reader) (*MessageView, error) {
+// optional caption, optionally as a reply.
+func (s *Service) SendFile(conv, caption, replyTo, name, mimeType string, r io.Reader) (*MessageView, error) {
 	if _, _, err := s.recipients(conv); err != nil {
 		return nil, err
 	}
-	if len(caption) > MaxTextLen || !utf8.ValidString(caption) {
+	caption, ok := cleanText(caption, true)
+	if !ok {
 		return nil, ErrBadRequest
+	}
+	if err := s.checkReply(conv, replyTo); err != nil {
+		return nil, err
 	}
 	maxBytes := int64(s.cfg.Get().MaxFileMB) << 20
 	hash, size, err := s.blobs.Put(r, "", maxBytes)
@@ -107,7 +132,7 @@ func (s *Service) SendFile(conv, caption, name, mimeType string, r io.Reader) (*
 		return nil, err
 	}
 	meta := &store.FileMeta{Hash: hash, Name: cleanFileName(name), Size: size, Mime: s.detectMime(hash, name, mimeType)}
-	return s.send(conv, &store.Message{Kind: KindFile, Text: strings.TrimSpace(caption), File: meta})
+	return s.send(conv, &store.Message{Kind: KindFile, Text: strings.TrimSpace(caption), File: meta, ReplyTo: replyTo})
 }
 
 func (s *Service) detectMime(hash, name, given string) string {
@@ -126,12 +151,33 @@ func (s *Service) detectMime(hash, name, given string) string {
 	return "application/octet-stream"
 }
 
+// checkReply verifies that replyTo (if set) is a message of the same chat.
+func (s *Service) checkReply(conv, replyTo string) error {
+	if replyTo == "" {
+		return nil
+	}
+	q, err := s.st.Message(replyTo)
+	if err != nil {
+		return err
+	}
+	if q == nil || q.Conv != conv || q.Kind == KindSystem {
+		return fmt.Errorf("%w: cannot reply to that message", ErrBadRequest)
+	}
+	return nil
+}
+
 func (s *Service) send(conv string, m *store.Message) (*MessageView, error) {
 	to, groupID, err := s.recipients(conv)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkReply(conv, m.ReplyTo); err != nil {
+		return nil, err
+	}
 	ts := s.nextTS()
+	s.mu.Lock()
+	delete(s.typingAt, conv) // typing the next message should be announced at once
+	s.mu.Unlock()
 	m.ID = identity.RandomID()
 	m.Conv = conv
 	m.From = s.id.ID
@@ -139,11 +185,12 @@ func (s *Service) send(conv string, m *store.Message) (*MessageView, error) {
 	m.SentAt = ts
 	m.Read = true
 	m.Pending = len(to)
+	m.Recipients = len(to)
 	if _, err := s.st.InsertMessage(m); err != nil {
 		return nil, err
 	}
 	env := envelope{Type: "msg", Name: s.cfg.Get().Name, Msg: &wireMsg{
-		ID: m.ID, Group: groupID, SentAt: m.SentAt, Kind: m.Kind, Text: m.Text, File: m.File,
+		ID: m.ID, Group: groupID, SentAt: m.SentAt, Kind: m.Kind, Text: m.Text, File: m.File, ReplyTo: m.ReplyTo,
 	}}
 	if err := s.enqueue(to, m.ID, env); err != nil {
 		return nil, err
@@ -205,6 +252,11 @@ func (s *Service) HandleEnvelope(from p2p.Sender, body []byte) error {
 			return errors.New("missing group")
 		}
 		return s.receiveGroup(from, *env.Group)
+	case "read", "typing", "react", "edit", "delete":
+		if env.Op == nil {
+			return errors.New("missing op")
+		}
+		return s.receiveOp(from, env.Type, env.Op)
 	}
 	return fmt.Errorf("unknown envelope type %q", env.Type)
 }
@@ -225,7 +277,8 @@ func (s *Service) ensurePeer(from p2p.Sender, name string) error {
 }
 
 func (s *Service) receiveMessage(from p2p.Sender, w *wireMsg) error {
-	if !identity.ValidID(w.ID) || len(w.Text) > MaxTextLen || !utf8.ValidString(w.Text) {
+	if !identity.ValidID(w.ID) || len(w.Text) > MaxTextLen || !utf8.ValidString(w.Text) ||
+		(w.ReplyTo != "" && !identity.ValidID(w.ReplyTo)) {
 		return errors.New("invalid message")
 	}
 	switch w.Kind {
@@ -262,7 +315,7 @@ func (s *Service) receiveMessage(from p2p.Sender, w *wireMsg) error {
 		return p2p.ErrRetryLater
 	}
 	m := store.Message{ID: w.ID, Conv: conv, From: from.ID, TS: s.nextTS(), SentAt: w.SentAt,
-		Kind: w.Kind, Text: w.Text, File: w.File}
+		Kind: w.Kind, Text: w.Text, File: w.File, ReplyTo: w.ReplyTo}
 	inserted, err := s.st.InsertMessage(&m)
 	if err != nil || !inserted {
 		return err
@@ -288,12 +341,14 @@ func (s *Service) notifyMessage(m *store.Message) {
 	if c.NotifyPreview {
 		body = Preview(m)
 	}
-	n := s.notif()
-	go n.Notify(title, body)
+	s.notify(title, body, m.Conv)
 }
 
 // Preview returns a one-line summary of a message for notifications.
 func Preview(m *store.Message) string {
+	if m.Deleted {
+		return "🚫 This message was deleted"
+	}
 	text := strings.Join(strings.Fields(m.Text), " ")
 	if m.File != nil {
 		prefix := "📎 " + m.File.Name
