@@ -228,7 +228,58 @@ docs/                 this plan
 - [ ] Avatars (profile picture shared through discovery)
 - [ ] Notification click-through on Linux (DBus action) and macOS
 
-### M3 — Hardening
+### M3 — Tweaks (planned)
+
+1. **Read = actually seen, shown as an "o" bubble.**
+   * A message counts as read only when the chat window is focused and the message has
+     been scrolled into view (`IntersectionObserver`, ≥ 60 % visible). The UI reports
+     "read up to <ts>" for the newest visible message. Opening a chat jumps to the first
+     unread message, under an "Unread messages" divider, instead of the bottom.
+   * The sender sees a small round bubble (the reader's avatar colour and initial) under
+     the newest of their messages each person has read, like Messenger's "seen" heads. A
+     group shows up to 5 bubbles plus "+N". ✓ = sent and ✓✓ = delivered stay; the bubble
+     replaces the blue ticks. (To be confirmed with the user.)
+   * API: `POST /api/conversations/{conv}/read {upTo}`; `MessageView.seenBy[]` is set on
+     the latest message each reader has read (computed from the `receipts` table).
+2. **Message box focus ring.** Radius 20 px → 10 px. The focus ring becomes an outer
+   `box-shadow`, so it is never hidden. `overflow-y: hidden` until the box reaches its
+   maximum height, so Windows no longer draws scrollbar arrow buttons inside the rounded
+   corner. Thin scrollbar.
+3. **Settings button.** A gear icon in the sidebar header (today, settings open only by
+   clicking your own name). The dialog gets sections: Profile, Notifications, Privacy,
+   System and About.
+4. **Persistent notifications** (setting, default on; can be turned off). The popup
+   stays until the user opens that chat.
+   * Browser notifications: `requireInteraction: true`. The window closes them itself
+     when the chat is opened or read.
+   * Windows toasts: custom toast XML through `go-toast/wintoast` with
+     `scenario="reminder"` and **Open chat** / **Dismiss** buttons. The stock go-toast
+     template has no `scenario`, and reminder toasts stay on screen until clicked.
+     Stretch: remove the toast automatically when the chat is opened from elsewhere,
+     via WinRT `ToastNotificationHistory`.
+   * Linux: DBus notification with `expire_timeout = 0`.
+5. **Notification sounds** (setting: 4 sounds or Off, with a ▶ preview button).
+   * The sounds are short, high-pitched tones so they can be heard in a loud office.
+     They are generated in code (like the icon) as WAV files: Ping (2.6 kHz),
+     Double chirp (2.1 → 2.8 kHz), Triple beep (3 kHz × 3) and Bright chime
+     (1.8/2.4/3.2 kHz).
+   * The agent plays them, so they also work with the window closed. Windows uses
+     `winmm!PlaySound` (`SND_MEMORY|SND_ASYNC`, pure Go), Linux `paplay`/`aplay`, macOS
+     `afplay`.
+   * Toasts become silent so sounds don't double up. At most one sound every 2 s.
+6. **Pin to top.**
+   * Pin or unpin from a conversation's hover button or right-click menu, and from the
+     chat header. Pinned chats come first in the list (most recently pinned on top),
+     with a pin icon.
+   * Pins are local to this PC: a `conv_prefs` table (schema v3), `ConvView.pinned` and
+     `PUT /api/conversations/{conv}/pin`.
+7. **App info** (About section of settings): "Free 2 use. Brought to you by “Star Pom”."
+   followed by a "Buy me a coffee ☕" link.
+   * The URL is set at build time (`-X …core.DonateURL=`) or in `config.json`.
+   * The link is hidden while no URL is set.
+   * The link opens in the system browser, and works only where there is internet.
+
+### M4 — Hardening
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
 - [ ] Encrypt the local database at rest (optional)
 - [ ] Outbox expiry, and a UI for messages that are still undelivered
