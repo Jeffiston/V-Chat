@@ -103,3 +103,79 @@ func TestSoundAndPersistentNotification(t *testing.T) {
 		t.Error("unknown sound accepted")
 	}
 }
+
+func TestDeleteInactiveConversation(t *testing.T) {
+	a, b, c := newNode(t, "Alice"), newNode(t, "Bob"), newNode(t, "Carol")
+	mesh(a, b, c)
+	g, _ := a.svc.CreateGroup("Team", []string{b.id.ID, c.id.ID})
+	a.svc.SendText(DMConv(b.id.ID), "old chat", "")
+	eventually(t, "bob receives", func() bool { return len(b.texts(DMConv(a.id.ID))) == 1 })
+
+	// Bob is online: his chat cannot be deleted.
+	if err := a.svc.DeleteConversation(DMConv(b.id.ID)); err == nil {
+		t.Fatal("deleted the chat of an online user")
+	}
+	// Offline, but only for a moment: still not deletable.
+	a.svc.OnBye(b.id.ID)
+	if err := a.svc.DeleteConversation(DMConv(b.id.ID)); err == nil {
+		t.Fatal("deleted the chat of a recently seen user")
+	}
+	// A group message waits for Bob while he is away.
+	gm, _ := a.svc.SendText(GroupConv(g.ID), "for the team", "")
+	eventually(t, "carol gets it", func() bool {
+		return len(c.texts(GroupConv(g.ID))) > 0 && a.msg(GroupConv(g.ID), gm.ID).Status == "sent"
+	})
+
+	// Last seen 8 days ago: deletable.
+	p, _ := a.st.Peer(b.id.ID)
+	p.LastSeen = time.Now().Add(-8 * 24 * time.Hour).UnixMilli()
+	a.st.UpsertPeer(*p)
+	cv, _ := a.svc.Conversation(DMConv(b.id.ID))
+	if !cv.CanDelete {
+		t.Fatal("canDelete false after 8 days")
+	}
+	if err := a.svc.DeleteConversation(DMConv(b.id.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.svc.Conversation(DMConv(b.id.ID)); err == nil {
+		t.Fatal("deleted chat still listed")
+	}
+	if peers, _ := a.svc.Peers(); len(peers) != 1 || peers[0].ID != c.id.ID {
+		t.Fatalf("peers = %+v", peers)
+	}
+	if n, _ := a.st.OutboxPeers(); len(n) != 0 {
+		t.Fatalf("pending deliveries kept: %v", n)
+	}
+	if st := a.msg(GroupConv(g.ID), gm.ID).Status; st != "delivered" {
+		t.Fatalf("group message still waiting for Bob: %s", st)
+	}
+	if gv, _ := a.svc.Conversation(GroupConv(g.ID)); gv.Group.Members[1].Name != "Bob" {
+		t.Fatalf("Bob's name lost in group: %+v", gv.Group.Members)
+	}
+
+	// Bob comes back: his chat reappears, empty.
+	a.see(b)
+	cv, err := a.svc.Conversation(DMConv(b.id.ID))
+	if err != nil || cv.Last != nil {
+		t.Fatalf("after return: %+v, %v", cv, err)
+	}
+}
+
+func TestDeleteLeftGroup(t *testing.T) {
+	a, b := newNode(t, "Alice"), newNode(t, "Bob")
+	mesh(a, b)
+	g, _ := a.svc.CreateGroup("Old project", []string{b.id.ID})
+	if err := a.svc.DeleteConversation(GroupConv(g.ID)); err == nil {
+		t.Fatal("deleted a group while still a member")
+	}
+	a.svc.LeaveGroup(g.ID)
+	if err := a.svc.DeleteConversation(GroupConv(g.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if gg, _ := a.st.Group(g.ID); gg != nil {
+		t.Fatal("group state kept")
+	}
+	if ms, _ := a.st.Messages(GroupConv(g.ID), 0, 10); len(ms) != 0 {
+		t.Fatalf("messages kept: %d", len(ms))
+	}
+}

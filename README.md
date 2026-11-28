@@ -21,6 +21,14 @@ when a new message arrives.
     button shows how many unread messages are further down.
 - **Pin to top.** Hover a chat in the list (or use the pin in the chat header) to keep
   it at the top.
+- **Right-click menus** (Shift + right-click opens the browser's normal menu instead):
+  - on a **message**: quick reactions, Reply, Copy text (or the selected part), Copy
+    link, Download, Edit, Info, Delete for everyone;
+  - on a **person**: Open, Pin, Mark as read, Add to group…, Delete chat;
+  - on a **group**: Open, Pin, Mark as read, Group info, Leave group, Delete chat.
+  - "Delete chat" removes a person's history from this PC once they have been offline
+    for 7 days. They reappear automatically if they come back. A group can be deleted
+    after you leave it.
 - **Reply, react, edit, delete.** Hover a message to quote it, react with an emoji, edit
   your text, delete it for everyone, or see who has read it. Press ↑ in an empty box to
   edit your last message.

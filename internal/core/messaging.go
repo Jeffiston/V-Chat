@@ -265,8 +265,18 @@ func (s *Service) HandleEnvelope(from p2p.Sender, body []byte) error {
 // packets are blocked but HTTP works).
 func (s *Service) ensurePeer(from p2p.Sender, name string) error {
 	p, err := s.st.Peer(from.ID)
-	if err != nil || p != nil {
+	if err != nil {
 		return err
+	}
+	if p != nil {
+		if p.Hidden { // they wrote to us again: show the chat again
+			p.Hidden = false
+			if err := s.st.UpsertPeer(*p); err != nil {
+				return err
+			}
+			s.publishPeer(*p)
+		}
+		return nil
 	}
 	np := store.Peer{ID: from.ID, Name: cleanName(name, from.ID), Key: from.Key, Addr: from.Addr}
 	if err := s.st.UpsertPeer(np); err != nil {

@@ -669,6 +669,52 @@ label.person:hover { background: var(--hover); }
 .tech { margin-top: 10px; font-size: 13px; color: var(--muted); }
 .tech summary { cursor: pointer; }
 
+/* ---------- context menu (right click) ---------- */
+.ctx-menu {
+  position: fixed;
+  z-index: 45;
+  min-width: 210px;
+  max-width: 280px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+}
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-item svg { width: 18px; height: 18px; color: var(--muted); }
+.ctx-item:hover:not(:disabled), .ctx-item:focus-visible { background: var(--hover); outline: none; }
+.ctx-item.danger, .ctx-item.danger svg { color: var(--danger); }
+.ctx-item:disabled { cursor: default; opacity: 0.55; }
+.ctx-item .ctx-label { display: flex; flex-direction: column; }
+.ctx-item small { font-size: 11.5px; color: var(--muted); }
+.ctx-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+.ctx-emojis { display: flex; justify-content: space-between; padding: 2px 2px 4px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.ctx-emojis button {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  font-size: 19px;
+  cursor: pointer;
+}
+.ctx-emojis button:hover, .ctx-emojis button:focus-visible { background: var(--hover); outline: none; }
+.ctx-emojis button.mine { background: var(--active); }
+
 /* ---------- narrow screens ---------- */
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }

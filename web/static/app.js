@@ -45,6 +45,11 @@ const ICON = {
   trash: 'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z',
   info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z',
   pin: 'M16 3H8v2h1v5.2L6.5 13v2h4.8v6h1.4v-6h4.8v-2L15 10.2V5h1V3Z',
+  chat: 'M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2Z',
+  copy: 'M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1Zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 16H8V7h11v14Z',
+  download: 'M5 20h14v-2H5v2ZM19 9h-4V3H9v6H5l7 7 7-7Z',
+  personAdd: 'M15 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6Zm9 4c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4Z',
+  leave: 'M10.1 15.6 11.5 17l5-5-5-5-1.4 1.4 2.6 2.6H3v2h9.7l-2.6 2.6ZM19 3H5a2 2 0 0 0-2 2v4h2V5h14v14H5v-4H3v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Z',
 };
 const SOUND_LABELS = { ping: 'Ping', chirp: 'Double chirp', triple: 'Triple beep', chime: 'Bright chime', off: 'Off' };
 const QUICK_EMOJI = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -1026,6 +1031,10 @@ function handleEvent(ev) {
     case 'pins':
       scheduleRefresh();
       break;
+    case 'deleted':
+      if (ev.data.conv === state.active) closeConv();
+      scheduleRefresh();
+      break;
     case 'unread':
       setUnread(ev.data.total);
       break;
@@ -1097,6 +1106,191 @@ function renderBrowserNotify() {
     h('button', { type: 'button', class: 'btn small', text: 'Allow', onclick: requestWebNotifications }));
 }
 
+// ---------------------------------------------------------------- context menus
+
+// Right-click menus for chats and messages. Shift + right-click keeps the
+// browser's own menu (e.g. to copy part of a message).
+function openMenu(e, items) {
+  // Drop empty entries and separators at the edges or next to each other.
+  const list = [];
+  for (const it of items) {
+    if (!it || (it === '-' && (!list.length || list[list.length - 1] === '-'))) continue;
+    list.push(it);
+  }
+  while (list[list.length - 1] === '-') list.pop();
+  if (!list.length) return;
+  e.preventDefault();
+  closeReactPicker();
+  const el = $('#ctx-menu');
+  el.replaceChildren(...list.map((it) => {
+    if (it === '-') return h('div', { class: 'ctx-sep', role: 'separator' });
+    if (it.emojis) {
+      return h('div', { class: 'ctx-emojis' }, it.emojis.map((em) => h('button', {
+        type: 'button', role: 'menuitem', class: em === it.mine ? 'mine' : null, text: em,
+        title: em === it.mine ? 'Remove reaction' : 'React',
+        onclick: () => { closeMenu(); it.onpick(em); },
+      })));
+    }
+    return h('button', {
+      type: 'button', role: 'menuitem', class: 'ctx-item' + (it.danger ? ' danger' : ''), disabled: !!it.disabled,
+      onclick: () => { closeMenu(); it.action(); },
+    }, svg(it.icon), h('span', { class: 'ctx-label' }, h('span', { text: it.label }), it.hint ? h('small', { text: it.hint }) : null));
+  }));
+  el.classList.remove('hidden');
+  menuScrollTop = $('#messages').scrollTop;
+  // Keyboard-opened menus (Menu key, Shift+F10) have no pointer position.
+  let x = e.clientX;
+  let y = e.clientY;
+  if (!x && !y) {
+    const r = e.target.getBoundingClientRect();
+    x = r.left + 20;
+    y = r.top + r.height / 2;
+  }
+  const r = el.getBoundingClientRect();
+  el.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+  el.querySelector('button:not(:disabled)')?.focus();
+}
+
+function closeMenu() {
+  $('#ctx-menu').classList.add('hidden');
+}
+
+// Scroll events can arrive just after the menu opened (e.g. the tail of a
+// smooth scroll); only close the menu once the chat has really moved.
+let menuScrollTop = 0;
+function closeMenuOnScroll() {
+  if (Math.abs($('#messages').scrollTop - menuScrollTop) > 8) closeMenu();
+}
+
+function onMenuKey(e) {
+  const buttons = [...$('#ctx-menu').querySelectorAll('button:not(:disabled)')];
+  const i = buttons.indexOf(document.activeElement);
+  if (e.key === 'Escape' || e.key === 'Tab') {
+    e.preventDefault();
+    closeMenu();
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    buttons[(i + 1) % buttons.length]?.focus();
+  } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    e.preventDefault();
+    buttons[(i - 1 + buttons.length) % buttons.length]?.focus();
+  }
+}
+
+function convMenu(c) {
+  const isDM = c.kind === 'dm';
+  let hint = null;
+  if (!c.canDelete) hint = isDM ? `After ${state.me.inactiveDays} days offline` : 'Leave the group first';
+  return [
+    { label: 'Open', icon: ICON.chat, action: () => openConv(c.id) },
+    { label: c.pinned ? 'Unpin' : 'Pin to top', icon: ICON.pin, action: () => togglePin(c) },
+    c.unread ? { label: 'Mark as read', icon: ICON.ticks, action: () => markConvRead(c) } : null,
+    '-',
+    isDM ? { label: 'Add to group…', icon: ICON.personAdd, action: () => openAddToGroup(c) } : null,
+    !isDM ? { label: 'Group info', icon: ICON.info, action: async () => { await openConv(c.id); openGroupInfo(); } } : null,
+    !isDM && c.group.isMember ? { label: 'Leave group', icon: ICON.leave, danger: true, action: () => leaveGroup(c) } : null,
+    '-',
+    { label: 'Delete chat', icon: ICON.trash, danger: true, disabled: !c.canDelete, hint, action: () => deleteConv(c) },
+  ];
+}
+
+function messageMenu(m, el, target) {
+  const canWrite = !$('#composer').classList.contains('hidden');
+  const mine = m.reactions?.find((r) => r.mine)?.emoji;
+  const sel = window.getSelection();
+  const selected = sel && !sel.isCollapsed && el.contains(sel.anchorNode) ? sel.toString() : '';
+  const link = target.closest('.text a');
+  const live = !m.deleted;
+  return [
+    live && canWrite ? { emojis: QUICK_EMOJI, mine, onpick: (em) => react(m, em === mine ? '' : em) } : null,
+    live && canWrite ? { label: 'Reply', icon: ICON.reply, action: () => startReply(m) } : null,
+    live && (selected || m.text) ? { label: selected ? 'Copy selection' : 'Copy text', icon: ICON.copy, action: () => copyText(selected || m.text) } : null,
+    link ? { label: 'Copy link', icon: ICON.copy, action: () => copyText(link.href) } : null,
+    live && m.file ? { label: 'Download', icon: ICON.download, action: () => downloadFile(m.file) } : null,
+    m.mine && m.kind === 'text' && live && canWrite ? { label: 'Edit', icon: ICON.edit, action: () => startEdit(m) } : null,
+    m.mine && live ? { label: 'Info', icon: ICON.info, action: () => showMessageInfo(m) } : null,
+    '-',
+    m.mine && live && canWrite ? { label: 'Delete for everyone', icon: ICON.trash, danger: true, action: () => deleteMessage(m) } : null,
+  ];
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const t = h('textarea', { class: 'hidden' });
+    t.value = text;
+    document.body.append(t);
+    t.select();
+    document.execCommand('copy');
+    t.remove();
+  }
+  toast('Copied');
+}
+
+function downloadFile(f) {
+  const a = h('a', { href: fileURL(f, true), download: f.name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+async function markConvRead(c) {
+  try {
+    await api(`/api/conversations/${enc(c.id)}/read`, { method: 'POST' });
+    if (c.id === state.active) {
+      state.msgs.forEach((m) => { m.read = true; });
+      rerender();
+      updateToBottom();
+    }
+    closeNotifications(c.id);
+    await loadConvs();
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
+async function deleteConv(c) {
+  const what = c.kind === 'dm' ? `the chat with ${c.title}` : `the group chat “${c.title}”`;
+  if (!confirm(`Delete ${what}? Its messages are removed from this computer.`)) return;
+  try {
+    await api(`/api/conversations/${enc(c.id)}`, { method: 'DELETE' });
+    if (c.id === state.active) closeConv();
+    await loadConvs();
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
+function openAddToGroup(c) {
+  const groups = state.convs.filter((g) => g.kind === 'group' && g.group.isAdmin && !g.group.members.some((m) => m.id === c.peer.id));
+  $('#addto-title').textContent = `Add ${c.title} to a group`;
+  const list = $('#addto-list');
+  list.replaceChildren(...groups.map((g) => h('div', { class: 'person' },
+    avatar({ id: g.id, name: g.title, group: true, small: true }),
+    h('span', { class: 'pname', text: g.title }),
+    h('span', { class: 'pmeta', text: `${g.group.members.length} members` }),
+    h('button', { class: 'btn small', type: 'button', text: 'Add', onclick: () => addToGroup(g, c) }))));
+  if (!groups.length) list.append(h('div', { class: 'person pmeta', text: 'No group you manage can take this person. Create a new one:' }));
+  $('#addto-new').onclick = () => {
+    $('#dlg-addto').close();
+    openNewGroup([c.peer.id]).catch((e) => toast(e.message, { error: true }));
+  };
+  $('#dlg-addto').showModal();
+}
+
+async function addToGroup(g, c) {
+  try {
+    await api(`/api/groups/${enc(g.group.id)}`, { method: 'PATCH', body: { add: [c.peer.id] } });
+    $('#dlg-addto').close();
+    toast(`${c.title} was added to “${g.title}”`);
+    await loadConvs();
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
 // ---------------------------------------------------------------- dialogs
 
 function peopleChecklist(container, peers, filter = '') {
@@ -1112,7 +1306,7 @@ function peopleChecklist(container, peers, filter = '') {
       h('span', { class: 'pmeta', text: p.online ? 'online' : 'offline' }))));
 }
 
-async function openNewGroup() {
+async function openNewGroup(preselect = []) {
   const dlg = $('#dlg-group');
   const peers = await api('/api/peers');
   $('#group-name').value = '';
@@ -1120,6 +1314,7 @@ async function openNewGroup() {
   const box = $('#group-people');
   box.replaceChildren();
   peopleChecklist(box, peers);
+  box.querySelectorAll('input').forEach((i) => { if (preselect.includes(i.value)) i.checked = true; });
   $('#group-filter').oninput = (e) => peopleChecklist(box, peers, e.target.value);
   dlg.showModal();
   $('#group-name').focus();
@@ -1184,8 +1379,7 @@ async function updateGroup(change) {
   }
 }
 
-async function leaveGroup() {
-  const c = activeConv();
+async function leaveGroup(c = activeConv()) {
   if (!c || !confirm(`Leave “${c.title}”? You will stop receiving its messages.`)) return;
   try {
     await api(`/api/groups/${enc(c.group.id)}/leave`, { method: 'POST' });
@@ -1288,11 +1482,24 @@ function wire() {
     const add = [...$('#info-add').querySelectorAll('input:checked')].map((i) => i.value);
     if (add.length) updateGroup({ add });
   });
-  $('#info-leave').addEventListener('click', leaveGroup);
+  $('#info-leave').addEventListener('click', () => leaveGroup());
   document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
   $('#back').addEventListener('click', closeConv);
   $('#cb-close').addEventListener('click', () => { cancelCompose(); $('#input').focus(); });
   $('#messages').addEventListener('click', onMessagesClick);
+  $('#conv-list').addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.conv');
+    const c = row && convById(row.dataset.id);
+    if (c && !e.shiftKey) openMenu(e, convMenu(c));
+  });
+  $('#messages').addEventListener('contextmenu', (e) => {
+    const el = e.target.closest('.msg');
+    const m = el && msgById(el.dataset.id);
+    if (m && !e.shiftKey) openMenu(e, messageMenu(m, el, e.target));
+  });
+  $('#ctx-menu').addEventListener('keydown', onMenuKey);
+  window.addEventListener('blur', closeMenu);
+  window.addEventListener('resize', closeMenu);
 
   const input = $('#input');
   $('#composer').addEventListener('submit', (e) => { e.preventDefault(); sendText(); });
@@ -1343,16 +1550,19 @@ function wire() {
 
   $('#messages').addEventListener('scroll', () => {
     closeReactPicker();
+    closeMenuOnScroll();
     updateToBottom();
     if ($('#messages').scrollTop < 80) loadOlder();
   });
   $('#lightbox').addEventListener('click', (e) => { if (e.target.id !== 'lightbox-dl') $('#lightbox').classList.add('hidden'); });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#react-picker, [data-act="react"]')) closeReactPicker();
+    if (!e.target.closest('#ctx-menu')) closeMenu();
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     closeReactPicker();
+    closeMenu();
     if (!$('#lightbox').classList.contains('hidden')) $('#lightbox').classList.add('hidden');
   });
 

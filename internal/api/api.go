@@ -84,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/conversations/{conv}/read", s.postRead)
 	api.HandleFunc("POST /api/conversations/{conv}/typing", s.postTyping)
 	api.HandleFunc("PUT /api/conversations/{conv}/pin", s.putPin)
+	api.HandleFunc("DELETE /api/conversations/{conv}", s.deleteConv)
 	api.HandleFunc("POST /api/sounds/{name}/play", s.playSound)
 	api.HandleFunc("PATCH /api/messages/{id}", s.patchMessage)
 	api.HandleFunc("DELETE /api/messages/{id}", s.deleteMessage)
@@ -329,6 +330,14 @@ func (s *Server) putPin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.svc.SetPinned(r.PathValue("conv"), body.Pinned); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteConv(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.DeleteConversation(r.PathValue("conv")); err != nil {
 		s.fail(w, err)
 		return
 	}

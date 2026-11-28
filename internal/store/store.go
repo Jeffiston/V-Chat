@@ -23,6 +23,7 @@ type Peer struct {
 	Host     string `json:"host"`
 	OS       string `json:"os"`
 	LastSeen int64  `json:"lastSeen"`
+	Hidden   bool   `json:"-"` // conversation deleted; shown again when the peer returns
 }
 
 // Group is the replicated state of a group chat.
@@ -168,6 +169,8 @@ var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS conv_prefs(
 		conv TEXT PRIMARY KEY, pinned_at INTEGER NOT NULL DEFAULT 0
 	);`,
+	// v3 -> v4: hide peers whose conversation was deleted.
+	`ALTER TABLE peers ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {
@@ -224,18 +227,18 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // UpsertPeer inserts or updates a peer.
 func (s *Store) UpsertPeer(p Peer) error {
-	_, err := s.db.Exec(`INSERT INTO peers(id,name,key,addr,port,host,os,last_seen) VALUES(?,?,?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO peers(id,name,key,addr,port,host,os,last_seen,hidden) VALUES(?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, key=excluded.key, addr=excluded.addr,
-		port=excluded.port, host=excluded.host, os=excluded.os, last_seen=excluded.last_seen`,
-		p.ID, p.Name, p.Key, p.Addr, p.Port, p.Host, p.OS, p.LastSeen)
+		port=excluded.port, host=excluded.host, os=excluded.os, last_seen=excluded.last_seen, hidden=excluded.hidden`,
+		p.ID, p.Name, p.Key, p.Addr, p.Port, p.Host, p.OS, p.LastSeen, boolInt(p.Hidden))
 	return err
 }
 
 // Peer returns the peer with id, or nil if unknown.
 func (s *Store) Peer(id string) (*Peer, error) {
 	var p Peer
-	err := s.db.QueryRow(`SELECT id,name,key,addr,port,host,os,last_seen FROM peers WHERE id=?`, id).
-		Scan(&p.ID, &p.Name, &p.Key, &p.Addr, &p.Port, &p.Host, &p.OS, &p.LastSeen)
+	err := s.db.QueryRow(`SELECT id,name,key,addr,port,host,os,last_seen,hidden FROM peers WHERE id=?`, id).
+		Scan(&p.ID, &p.Name, &p.Key, &p.Addr, &p.Port, &p.Host, &p.OS, &p.LastSeen, &p.Hidden)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -247,7 +250,7 @@ func (s *Store) Peer(id string) (*Peer, error) {
 
 // Peers returns all known peers.
 func (s *Store) Peers() ([]Peer, error) {
-	rows, err := s.db.Query(`SELECT id,name,key,addr,port,host,os,last_seen FROM peers ORDER BY name COLLATE NOCASE`)
+	rows, err := s.db.Query(`SELECT id,name,key,addr,port,host,os,last_seen,hidden FROM peers ORDER BY name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -255,12 +258,25 @@ func (s *Store) Peers() ([]Peer, error) {
 	var out []Peer
 	for rows.Next() {
 		var p Peer
-		if err := rows.Scan(&p.ID, &p.Name, &p.Key, &p.Addr, &p.Port, &p.Host, &p.OS, &p.LastSeen); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Key, &p.Addr, &p.Port, &p.Host, &p.OS, &p.LastSeen, &p.Hidden); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// HidePeer hides a peer whose conversation was deleted.
+func (s *Store) HidePeer(id string) error {
+	_, err := s.db.Exec(`UPDATE peers SET hidden=1 WHERE id=?`, id)
+	return err
 }
 
 // ---- groups ----
@@ -290,6 +306,12 @@ func (s *Store) Group(id string) (*Group, error) {
 		return nil, err
 	}
 	return &g, nil
+}
+
+// DeleteGroup removes a group's state.
+func (s *Store) DeleteGroup(id string) error {
+	_, err := s.db.Exec(`DELETE FROM groups WHERE id=?`, id)
+	return err
 }
 
 // Groups returns all known groups.
@@ -441,6 +463,28 @@ func (s *Store) MarkRead(conv string, upTo int64) ([]MsgRef, error) {
 	}
 	_, err = s.db.Exec(`UPDATE messages SET read=1 WHERE conv=? AND read=0 AND ts<=?`, conv, upTo)
 	return out, err
+}
+
+// DeleteConversation removes a conversation's messages (with their
+// reactions and receipts) and its preferences. Attachment files stay in the
+// blob store.
+func (s *Store) DeleteConversation(conv string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM reactions WHERE msg_id IN (SELECT id FROM messages WHERE conv=?)`,
+		`DELETE FROM receipts WHERE msg_id IN (SELECT id FROM messages WHERE conv=?)`,
+		`DELETE FROM messages WHERE conv=?`,
+		`DELETE FROM conv_prefs WHERE conv=?`,
+	} {
+		if _, err := tx.Exec(q, conv); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SetPinned pins a conversation to the top of the list (at > 0, the pin
@@ -676,6 +720,27 @@ func (s *Store) DeleteOutbox(seq int64) error {
 func (s *Store) OutboxFailed(seq int64, msg string) error {
 	_, err := s.db.Exec(`UPDATE outbox SET attempts=attempts+1, last_error=? WHERE seq=?`, msg, seq)
 	return err
+}
+
+// DropOutbox discards every pending delivery to peer and returns the ids of
+// the messages that were waiting for it.
+func (s *Store) DropOutbox(peer string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT ref FROM outbox WHERE peer=? AND ref<>''`, peer)
+	if err != nil {
+		return nil, err
+	}
+	var refs []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		refs = append(refs, r)
+	}
+	rows.Close()
+	_, err = s.db.Exec(`DELETE FROM outbox WHERE peer=?`, peer)
+	return refs, err
 }
 
 // OutboxPeers returns the peers that have pending deliveries.

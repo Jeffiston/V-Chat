@@ -261,6 +261,22 @@ Still open from M3:
   elsewhere (WinRT `ToastNotificationHistory`).
 - [ ] Persistent pop-ups and click-through on Linux and macOS.
 
+### M3.1 — Right-click menus (done)
+- [x] One keyboard-accessible context menu component: arrow keys, Esc, and the Menu key
+  or Shift+F10. Shift + right-click keeps the browser menu.
+- [x] **Message menu:** emoji row, Reply, Copy text / selection / link, Download, Edit,
+  Info, Delete for everyone.
+- [x] **Chat menu:** Open, Pin / Unpin, Mark as read, Add to group… (a dialog listing
+  groups you administer, or a new group with the person preselected), Group info, Leave
+  group, Delete chat.
+- [x] **Delete chat**, local only (`DELETE /api/conversations/{conv}`):
+  - **A person** must have been offline for `InactiveDays` (7). Their history and
+    pending deliveries are removed, and group messages stop waiting for them.
+    - The peer is *hidden* (`peers.hidden`, schema v4) rather than erased, so their name
+      still shows in group member lists.
+    - They reappear when they announce themselves or write again.
+  - **A group** can be deleted once you are no longer a member.
+
 ### M4 — Hardening
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
 - [ ] Encrypt the local database at rest (optional)

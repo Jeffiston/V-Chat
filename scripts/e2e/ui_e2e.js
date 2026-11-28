@@ -241,15 +241,18 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await conv(bob, 'Alice').click();
   await bob.waitForSelector('.unread-divider >> text=30 unread messages');
   await bob.waitForTimeout(1500);
-  const lastStatus = async () => alice.locator('.msg.out', { hasText: 'Status update #30' }).locator('.tick').getAttribute('class');
-  const firstStatus = async () => alice.locator('.msg.out', { hasText: 'Status update #1' }).first().locator('.tick').getAttribute('class');
+  // Match the message text exactly: "Status update #3" + "01:05 PM" contains "#30".
+  const statusOf = (n) => alice.locator('.msg.out', { has: alice.locator('.text', { hasText: new RegExp(`^Status update #${n}$`) }) })
+    .locator('.tick').getAttribute('class');
+  const lastStatus = () => statusOf(30);
+  const firstStatus = () => statusOf(1);
   console.log('alice: after Bob opened the chat: #1 =', await firstStatus(), '| #30 =', await lastStatus());
   if (!(await lastStatus()).includes('delivered')) throw new Error('unseen message reported as read');
   console.log('bob: jump button badge =', await bob.textContent('#to-bottom-count'));
   await bob.screenshot({ path: path.join(shots, '11-bob-unread-divider.png') });
   await bob.click('#to-bottom');
   await alice.waitForFunction(() => {
-    const m = [...document.querySelectorAll('.msg.out')].find((x) => x.textContent.includes('Status update #30'));
+    const m = [...document.querySelectorAll('.msg.out')].find((x) => x.querySelector('.text')?.textContent === 'Status update #30');
     return m && m.querySelector('.tick.read');
   }, null, { timeout: 10000 });
   console.log('alice: #30 shows ○ after Bob scrolled down');
@@ -259,6 +262,31 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await conv(alice, 'Carol').locator('.pin-btn').click();
   await alice.waitForFunction(() => document.querySelector('#conv-list .conv .conv-title').textContent === 'Carol');
   console.log('alice: Carol pinned to the top:', await alice.locator('#conv-list .conv').first().locator('.pin').count() === 1);
+
+  // Right-click menus: on a message...
+  const bobLine = alice.locator('.msg.in', { hasText: 'book a table' });
+  await bobLine.click({ button: 'right' });
+  await alice.waitForSelector('#ctx-menu:not(.hidden)');
+  console.log('alice: message menu =', (await alice.locator('#ctx-menu .ctx-item').allTextContents()).join(' | '));
+  await alice.screenshot({ path: path.join(shots, '13-alice-message-menu.png') });
+  await alice.locator('#ctx-menu .ctx-item', { hasText: 'Reply' }).click();
+  await alice.waitForSelector('#compose-bar:not(.hidden) >> text=Replying to Bob');
+  await alice.keyboard.press('Escape');
+  await bobLine.click({ button: 'right' });
+  await alice.locator('#ctx-menu .ctx-emojis button', { hasText: '😂' }).click();
+  await bob.waitForSelector('.msg.out .chip >> text=😂');
+  console.log('bob: sees 😂 added from the context menu');
+
+  // ...and on a chat.
+  await conv(alice, 'Carol').click({ button: 'right' });
+  const del = alice.locator('#ctx-menu .ctx-item', { hasText: 'Delete chat' });
+  console.log('alice: "Delete chat" for Carol disabled =', await del.isDisabled(), '|', await del.locator('small').textContent());
+  await alice.screenshot({ path: path.join(shots, '14-alice-chat-menu.png') });
+  await alice.locator('#ctx-menu .ctx-item', { hasText: 'Add to group' }).click();
+  await alice.waitForSelector('#dlg-addto[open]');
+  await alice.locator('#addto-list .person', { hasText: 'Project Phoenix' }).locator('button').click();
+  await carol.waitForSelector('#composer:not(.hidden)');
+  console.log('carol: re-added to "Project Phoenix" from the context menu');
 
   // Settings: gear button, sounds, persistent pop-ups, about.
   await alice.click('#settings-btn');

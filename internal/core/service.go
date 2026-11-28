@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.3.0-dev"
+var Version = "0.3.1-dev"
 
 // Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {
@@ -218,7 +218,8 @@ func (s *Service) OnHello(seen discovery.Seen) {
 		s.logf("store: %v", err)
 		return
 	}
-	changed := old == nil || old.Name != p.Name || old.Addr != p.Addr || old.Port != p.Port || old.Host != p.Host || old.Key != p.Key
+	changed := old == nil || old.Name != p.Name || old.Addr != p.Addr || old.Port != p.Port || old.Host != p.Host ||
+		old.Key != p.Key || old.Hidden // a peer whose chat was deleted reappears when it comes back
 	s.mu.Lock()
 	_, wasOnline := s.online[p.ID]
 	s.online[p.ID] = now
@@ -375,6 +376,7 @@ type Me struct {
 	NotifyPreview bool     `json:"notifyPreview"`
 	ReadReceipts  bool     `json:"readReceipts"`
 	MaxFileMB     int      `json:"maxFileMB"`
+	InactiveDays  int      `json:"inactiveDays"`
 	// PersistentNotify keeps pop-ups on screen until the chat is opened.
 	PersistentNotify bool     `json:"persistentNotify"`
 	Sound            string   `json:"sound"`
@@ -393,7 +395,7 @@ func (s *Service) Me() Me {
 	me := Me{
 		ID: s.id.ID, Name: c.Name, Host: host, OS: runtime.GOOS, Addrs: discovery.LocalIPv4s(),
 		P2PPort: s.p2pPort, Version: Version, Notifications: c.Notifications, NotifyPreview: c.NotifyPreview,
-		ReadReceipts: c.ReadReceipts, MaxFileMB: c.MaxFileMB,
+		ReadReceipts: c.ReadReceipts, MaxFileMB: c.MaxFileMB, InactiveDays: InactiveDays,
 		PersistentNotify: c.PersistentNotify, Sound: c.Sound, Sounds: sound.Names, DonateURL: DonateURL,
 	}
 	if c.DonateURL != "" {
@@ -502,7 +504,7 @@ func (s *Service) Peers() ([]PeerView, error) {
 	}
 	out := make([]PeerView, 0, len(ps))
 	for _, p := range ps {
-		if p.ID != s.id.ID {
+		if p.ID != s.id.ID && !p.Hidden {
 			out = append(out, s.peerView(p))
 		}
 	}
@@ -642,10 +644,13 @@ type ConvView struct {
 	Title    string `json:"title"`
 	Pinned   bool   `json:"pinned"`
 	pinnedAt int64
-	Peer     *PeerView    `json:"peer,omitempty"`
-	Group    *GroupView   `json:"group,omitempty"`
-	Last     *MessageView `json:"last,omitempty"`
-	Unread   int          `json:"unread"`
+	// CanDelete: the chat can be deleted (a person offline for InactiveDays,
+	// or a group you are no longer in).
+	CanDelete bool         `json:"canDelete"`
+	Peer      *PeerView    `json:"peer,omitempty"`
+	Group     *GroupView   `json:"group,omitempty"`
+	Last      *MessageView `json:"last,omitempty"`
+	Unread    int          `json:"unread"`
 }
 
 // Conversations returns every DM (one per known peer) and every group.
@@ -679,16 +684,18 @@ func (s *Service) Conversations() ([]ConvView, error) {
 		}
 		out = append(out, v)
 	}
+	now := time.Now()
 	for _, p := range peers {
-		if p.ID == s.id.ID {
+		if p.ID == s.id.ID || p.Hidden {
 			continue
 		}
 		pv := s.peerView(p)
-		add(ConvView{ID: DMConv(p.ID), Kind: "dm", Title: p.Name, Peer: &pv})
+		add(ConvView{ID: DMConv(p.ID), Kind: "dm", Title: p.Name, Peer: &pv, CanDelete: inactive(pv, now)})
 	}
 	for i := range groups {
 		g := &groups[i]
-		add(ConvView{ID: GroupConv(g.ID), Kind: "group", Title: g.Name, Group: s.groupView(g)})
+		gv := s.groupView(g)
+		add(ConvView{ID: GroupConv(g.ID), Kind: "group", Title: g.Name, Group: gv, CanDelete: !gv.IsMember})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -736,6 +743,56 @@ func (s *Service) Messages(conv string, before int64, limit int) ([]MessageView,
 		return nil, err
 	}
 	return s.messageViews(ms), nil
+}
+
+// InactiveDays is how long someone must have been offline before their
+// conversation can be deleted.
+const InactiveDays = 7
+
+func inactive(p PeerView, now time.Time) bool {
+	return !p.Online && (p.LastSeen == 0 || now.Sub(time.UnixMilli(p.LastSeen)) >= InactiveDays*24*time.Hour)
+}
+
+// DeleteConversation deletes a chat on this computer: the history of a
+// person who has been offline for InactiveDays (they are hidden until they
+// come back online, and pending deliveries to them are dropped), or a group
+// you are no longer a member of.
+func (s *Service) DeleteConversation(conv string) error {
+	c, err := s.Conversation(conv)
+	if err != nil {
+		return err
+	}
+	if !c.CanDelete {
+		if c.Kind == "dm" {
+			return fmt.Errorf("%w: a chat can be deleted after the person has been offline for %d days", ErrBadRequest, InactiveDays)
+		}
+		return fmt.Errorf("%w: leave the group before deleting it", ErrBadRequest)
+	}
+	if c.Kind == "dm" {
+		refs, err := s.st.DropOutbox(c.Peer.ID)
+		if err != nil {
+			return err
+		}
+		for _, ref := range refs { // group messages no longer wait for this peer
+			if left, err := s.st.DecPending(ref); err == nil && left == 0 {
+				if m, err := s.st.Message(ref); err == nil && m != nil {
+					s.Bus.Publish(Event{Type: "status", Data: map[string]string{"id": ref, "status": messageStatus(m)}})
+				}
+			}
+		}
+		if err := s.st.HidePeer(c.Peer.ID); err != nil {
+			return err
+		}
+	} else if err := s.st.DeleteGroup(c.Group.ID); err != nil {
+		return err
+	}
+	if err := s.st.DeleteConversation(conv); err != nil {
+		return err
+	}
+	s.logf("deleted conversation %s (%s)", c.Title, conv)
+	s.Bus.Publish(Event{Type: "deleted", Data: map[string]string{"conv": conv}})
+	s.publishUnread()
+	return nil
 }
 
 // SetPinned pins a conversation to the top of the chat list (or unpins it).
