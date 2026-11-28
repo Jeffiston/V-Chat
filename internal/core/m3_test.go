@@ -1,10 +1,12 @@
 package core
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Jeffiston/V-Chat/internal/config"
+	"github.com/Jeffiston/V-Chat/internal/p2p"
 )
 
 // Only messages the reader has actually seen (scrolled to) count as read.
@@ -177,5 +179,57 @@ func TestDeleteLeftGroup(t *testing.T) {
 	}
 	if ms, _ := a.st.Messages(GroupConv(g.ID), 0, 10); len(ms) != 0 {
 		t.Fatalf("messages kept: %d", len(ms))
+	}
+}
+
+// Messages can be edited only while nobody has seen them, and only within
+// the edit window.
+func TestEditOnlyUnseenAndRecent(t *testing.T) {
+	a, b := newNode(t, "Alice"), newNode(t, "Bob")
+	mesh(a, b)
+	m, _ := a.svc.SendText(DMConv(b.id.ID), "draft", "")
+	eventually(t, "bob receives", func() bool { return b.msg(DMConv(a.id.ID), m.ID) != nil })
+	if !a.msg(DMConv(b.id.ID), m.ID).CanEdit {
+		t.Fatal("unseen message not editable")
+	}
+	if _, err := a.svc.EditMessage(m.ID, "draft v2"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "bob sees v2", func() bool { return b.msg(DMConv(a.id.ID), m.ID).Text == "draft v2" })
+
+	// Bob has seen it now.
+	b.svc.MarkRead(DMConv(a.id.ID), 0)
+	eventually(t, "receipt arrives", func() bool { return !a.msg(DMConv(b.id.ID), m.ID).CanEdit })
+	if _, err := a.svc.EditMessage(m.ID, "draft v3"); err == nil || !strings.Contains(err.Error(), "seen") {
+		t.Fatalf("edited a seen message: %v", err)
+	}
+	// Bob ignores an edit of a message he has seen, even if the sender
+	// did not know yet (or Bob sends no read receipts).
+	b.svc.receiveOp(p2p.Sender{ID: a.id.ID}, "edit", &wireOp{ID: m.ID, Text: "sneaky", At: time.Now().UnixMilli()})
+	if got := b.msg(DMConv(a.id.ID), m.ID).Text; got != "draft v2" {
+		t.Fatalf("seen message changed to %q", got)
+	}
+
+	// An unseen message past the edit window cannot be edited either.
+	m2, _ := a.svc.SendText(DMConv(b.id.ID), "late", "")
+	eventually(t, "bob receives late", func() bool { return b.msg(DMConv(a.id.ID), m2.ID) != nil })
+	b.svc.receiveOp(p2p.Sender{ID: a.id.ID}, "edit", &wireOp{ID: m2.ID, Text: "too late",
+		At: m2.SentAt + int64((DefaultEditWindow+editGrace)/time.Millisecond) + 1000})
+	if got := b.msg(DMConv(a.id.ID), m2.ID).Text; got != "late" {
+		t.Fatalf("edit after the window applied: %q", got)
+	}
+}
+
+func TestEditWindowExpires(t *testing.T) {
+	a := newNodeOpts(t, "Alice", Options{EditWindow: 150 * time.Millisecond})
+	b := newNode(t, "Bob")
+	mesh(a, b)
+	m, _ := a.svc.SendText(DMConv(b.id.ID), "quick", "")
+	time.Sleep(250 * time.Millisecond)
+	if _, err := a.svc.EditMessage(m.ID, "quick fix"); err == nil || !strings.Contains(err.Error(), "after sending") {
+		t.Fatalf("edit after the window: %v", err)
+	}
+	if a.msg(DMConv(b.id.ID), m.ID).CanEdit {
+		t.Fatal("CanEdit after the window")
 	}
 }

@@ -32,6 +32,9 @@ when a new message arrives.
 - **Reply, react, edit, delete.** Hover a message to quote it, react with an emoji, edit
   your text, delete it for everyone, or see who has read it. Press ↑ in an empty box to
   edit your last message.
+  - A message can be edited **only until someone has seen it**, and for at most
+    **1 hour** after sending.
+  - Recipients ignore late edits too, so a message never changes after it was read.
 - **Groups.** Create, rename, add or remove members, and leave. Admin rights pass on
   automatically when the last admin leaves.
 - **Files and photos.** Attach, drag and drop, or paste from the clipboard. Photos,

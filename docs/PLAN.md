@@ -277,6 +277,20 @@ Still open from M3:
     - They reappear when they announce themselves or write again.
   - **A group** can be deleted once you are no longer a member.
 
+### M3.2 — Edit rules (done)
+- [x] An own text message can be edited only while **no recipient has seen it** (no
+  read receipt yet) and within **1 hour** of sending (`DefaultEditWindow`).
+- [x] **Sender side:** `EditMessage` refuses the edit with the reason. `MessageView.canEdit`
+  hides Edit in the hover bar and in the right-click menu. The UI re-checks the time,
+  and ↑ explains the rule.
+- [x] **Receiver side:** an `edit` is ignored if the receiver has already seen the
+  message, or if the edit came more than 1 hour (+2 min clock grace) after sending.
+  This covers a receipt that is still on its way and readers who turned read
+  receipts off.
+- [x] The first read receipt pushes an `update`, so Edit disappears at once. An edit in
+  progress is cancelled, and the typed text stays in the box so it can be sent as a
+  new message.
+
 ### M4 — Hardening
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
 - [ ] Encrypt the local database at rest (optional)

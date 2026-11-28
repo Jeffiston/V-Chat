@@ -122,15 +122,33 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await alice.waitForSelector('.msg.out .chip >> text=👍');
   console.log('alice: sees 👍 reaction');
 
-  // Alice edits her first message.
-  const own = alice.locator('.msg.out', { hasText: 'Lunch at 12' });
-  await own.hover();
-  await own.locator('[data-act=edit]').click();
-  await alice.fill('#input', 'Hi Bob! 👋 Lunch at 12:30?');
+  // Editing: only while the message is unseen (and within an hour).
+  const seenMsg = alice.locator('.msg.out', { hasText: 'Lunch at 12' });
+  await seenMsg.hover();
+  if (await seenMsg.locator('[data-act=edit]').count()) throw new Error('a seen message offers Edit');
+  await seenMsg.click({ button: 'right' });
+  if (await alice.locator('#ctx-menu .ctx-item', { hasText: 'Edit' }).count()) throw new Error('a seen message offers Edit in the menu');
+  await alice.keyboard.press('Escape');
+  console.log('alice: no Edit on a message Bob has already seen');
+  await conv(bob, 'Carol').click(); // Bob looks at another chat
+  await alice.fill('#input', 'Meeting at 3?');
   await alice.press('#input', 'Enter');
-  await bob.waitForSelector('.msg.in .text >> text=Lunch at 12:30?');
+  const fresh = alice.locator('.msg.out', { hasText: 'Meeting at 3?' });
+  await fresh.locator('.tick.delivered').waitFor();
+  await fresh.hover();
+  await fresh.locator('[data-act=edit]').click();
+  await alice.fill('#input', 'Meeting at 3:30?');
+  await alice.press('#input', 'Enter');
+  await alice.waitForSelector('.msg.out .text >> text=Meeting at 3:30?');
+  await conv(bob, 'Alice').click();
+  await bob.waitForSelector('.msg.in .text >> text=Meeting at 3:30?');
   await bob.waitForSelector('.msg.in .edited');
-  console.log('bob: sees edited message');
+  console.log('bob: sees the message Alice edited before he saw it');
+  const edited = alice.locator('.msg.out', { hasText: 'Meeting at 3:30?' });
+  await edited.locator('.tick.read').waitFor();
+  await edited.hover();
+  if (await edited.locator('[data-act=edit]').count()) throw new Error('Edit still offered after Bob saw it');
+  console.log('alice: Edit disappeared once Bob saw it');
 
   // Delete for everyone.
   await alice.fill('#input', 'oops, wrong chat');

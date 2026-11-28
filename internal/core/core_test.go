@@ -40,6 +40,12 @@ func (r *recNotifier) SetUnread(int)         {}
 
 func newNode(t *testing.T, name string) *node {
 	t.Helper()
+	return newNodeOpts(t, name, Options{})
+}
+
+// newNodeOpts creates a node; o may set optional Options (e.g. EditWindow).
+func newNodeOpts(t *testing.T, name string, o Options) *node {
+	t.Helper()
 	dir := t.TempDir()
 	cfg, err := config.Load(dir)
 	if err != nil {
@@ -66,7 +72,7 @@ func newNode(t *testing.T, name string) *node {
 	}
 	sounds := make(chan string, 100)
 	svc := New(Options{Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id), Logf: logf,
-		PlaySound: func(name string) { sounds <- name }})
+		PlaySound: func(name string) { sounds <- name }, EditWindow: o.EditWindow})
 	srv := httptest.NewServer(p2p.NewServer(id, svc, discovery.LANPolicy(nil), 1<<30, logf))
 	u, _ := url.Parse(srv.URL)
 	port, _ := strconv.Atoi(u.Port())

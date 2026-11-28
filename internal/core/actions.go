@@ -18,6 +18,38 @@ import (
 // and typing notices. Reactions, edits, deletes and receipts go through the
 // store-and-forward outbox; typing notices are best-effort and never queued.
 
+// DefaultEditWindow is how long after sending a message it may still be
+// edited (and only while no recipient has seen it).
+const DefaultEditWindow = time.Hour
+
+// editGrace tolerates small clock differences when a receiver checks an
+// edit against EditWindow.
+const editGrace = 2 * time.Minute
+
+// editable reports whether the local user may still edit their message m.
+// ErrBadRequest explains why not.
+func (s *Service) editable(m *store.Message) error {
+	switch {
+	case m.From != s.id.ID || m.Kind != KindText || m.Deleted:
+		return fmt.Errorf("%w: you can only edit your own text messages", ErrBadRequest)
+	case m.ReadCount > 0:
+		return fmt.Errorf("%w: this message has already been seen, so it can no longer be edited", ErrBadRequest)
+	case time.Since(time.UnixMilli(m.SentAt)) > s.editWindow:
+		return fmt.Errorf("%w: messages can only be edited for %s after sending", ErrBadRequest, fmtDuration(s.editWindow))
+	}
+	return nil
+}
+
+func fmtDuration(d time.Duration) string {
+	if d%time.Hour == 0 {
+		if d == time.Hour {
+			return "1 hour"
+		}
+		return fmt.Sprintf("%d hours", d/time.Hour)
+	}
+	return fmt.Sprintf("%d minutes", d/time.Minute)
+}
+
 const (
 	maxEmojiLen    = 32
 	typingInterval = 3 * time.Second
@@ -88,8 +120,8 @@ func (s *Service) EditMessage(msgID, text string) (*MessageView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if m.From != s.id.ID || m.Kind != KindText || m.Deleted {
-		return nil, fmt.Errorf("%w: you can only edit your own text messages", ErrBadRequest)
+	if err := s.editable(m); err != nil {
+		return nil, err
 	}
 	if text == m.Text {
 		v := s.messageView(*m)
@@ -294,6 +326,13 @@ func (s *Service) receiveOp(from p2p.Sender, typ string, op *wireOp) error {
 			if !ok || m.Kind != KindText {
 				return nil
 			}
+			// Edits are only allowed while the message is unseen and young.
+			// We enforce it here too: we may have seen it before the sender
+			// got our read receipt (or we do not send receipts at all).
+			if m.Read || time.Duration(op.At-m.SentAt)*time.Millisecond > s.editWindow+editGrace {
+				s.logf("ignoring edit of message %s: already seen or too old", m.ID[:8])
+				return nil
+			}
 			changed, err = s.st.EditMessage(m.ID, text, op.At)
 		}
 		if err != nil {
@@ -330,7 +369,10 @@ func (s *Service) receiveReadReceipt(reader, id string) {
 	if err != nil || !added {
 		return
 	}
-	if m.Recipients > 0 && m.ReadCount+1 >= m.Recipients && m.Pending == 0 {
+	if m.ReadCount == 0 {
+		// First reader: the message can no longer be edited.
+		s.publishUpdate(id)
+	} else if m.Recipients > 0 && m.ReadCount+1 >= m.Recipients && m.Pending == 0 {
 		s.Bus.Publish(Event{Type: "status", Data: map[string]string{"id": id, "status": "read"}})
 	}
 }

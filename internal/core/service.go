@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.3.1-dev"
+var Version = "0.3.2-dev"
 
 // Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {
@@ -55,6 +55,8 @@ type Options struct {
 	Client    *p2p.Client
 	P2PPort   int
 	Autostart Autostarter // nil if starting at sign-in is not available
+	// EditWindow overrides DefaultEditWindow (tests).
+	EditWindow time.Duration
 	// PlaySound plays a notification sound (nil: no sounds).
 	PlaySound     func(name string)
 	OnlineTimeout time.Duration
@@ -63,16 +65,17 @@ type Options struct {
 
 // Service is the heart of V-Chat.
 type Service struct {
-	cfg       *config.Config
-	id        *identity.Identity
-	st        *store.Store
-	blobs     *BlobStore
-	client    *p2p.Client
-	p2pPort   int
-	autostart Autostarter
-	playSound func(string)
-	timeout   time.Duration
-	logf      func(string, ...any)
+	cfg        *config.Config
+	id         *identity.Identity
+	st         *store.Store
+	blobs      *BlobStore
+	client     *p2p.Client
+	p2pPort    int
+	autostart  Autostarter
+	playSound  func(string)
+	editWindow time.Duration
+	timeout    time.Duration
+	logf       func(string, ...any)
 
 	// Bus delivers live events to UI clients.
 	Bus *Bus
@@ -120,24 +123,28 @@ func New(o Options) *Service {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	if o.EditWindow <= 0 {
+		o.EditWindow = DefaultEditWindow
+	}
 	return &Service{
-		cfg:       o.Config,
-		id:        o.Identity,
-		st:        o.Store,
-		blobs:     o.Blobs,
-		client:    o.Client,
-		p2pPort:   o.P2PPort,
-		autostart: o.Autostart,
-		playSound: o.PlaySound,
-		timeout:   o.OnlineTimeout,
-		logf:      o.Logf,
-		Bus:       NewBus(),
-		ctx:       context.Background(),
-		notifier:  nopNotifier{},
-		announce:  func() {},
-		online:    map[string]time.Time{},
-		workers:   map[string]*worker{},
-		typingAt:  map[string]time.Time{},
+		cfg:        o.Config,
+		id:         o.Identity,
+		st:         o.Store,
+		blobs:      o.Blobs,
+		client:     o.Client,
+		p2pPort:    o.P2PPort,
+		autostart:  o.Autostart,
+		playSound:  o.PlaySound,
+		editWindow: o.EditWindow,
+		timeout:    o.OnlineTimeout,
+		logf:       o.Logf,
+		Bus:        NewBus(),
+		ctx:        context.Background(),
+		notifier:   nopNotifier{},
+		announce:   func() {},
+		online:     map[string]time.Time{},
+		workers:    map[string]*worker{},
+		typingAt:   map[string]time.Time{},
 	}
 }
 
@@ -377,6 +384,9 @@ type Me struct {
 	ReadReceipts  bool     `json:"readReceipts"`
 	MaxFileMB     int      `json:"maxFileMB"`
 	InactiveDays  int      `json:"inactiveDays"`
+	// EditWindowMin: own messages can be edited this many minutes after
+	// sending, as long as nobody has seen them.
+	EditWindowMin int `json:"editWindowMin"`
 	// PersistentNotify keeps pop-ups on screen until the chat is opened.
 	PersistentNotify bool     `json:"persistentNotify"`
 	Sound            string   `json:"sound"`
@@ -396,6 +406,7 @@ func (s *Service) Me() Me {
 		ID: s.id.ID, Name: c.Name, Host: host, OS: runtime.GOOS, Addrs: discovery.LocalIPv4s(),
 		P2PPort: s.p2pPort, Version: Version, Notifications: c.Notifications, NotifyPreview: c.NotifyPreview,
 		ReadReceipts: c.ReadReceipts, MaxFileMB: c.MaxFileMB, InactiveDays: InactiveDays,
+		EditWindowMin:    int(s.editWindow / time.Minute),
 		PersistentNotify: c.PersistentNotify, Sound: c.Sound, Sounds: sound.Names, DonateURL: DonateURL,
 	}
 	if c.DonateURL != "" {
@@ -548,6 +559,9 @@ type MessageView struct {
 	Status    string         `json:"status,omitempty"` // sent | delivered | read (own messages)
 	Reply     *ReplyView     `json:"reply,omitempty"`
 	Reactions []ReactionView `json:"reactions,omitempty"`
+	// CanEdit: own text message nobody has seen yet, within EditWindow (the
+	// UI re-checks the time, as the window can pass while it is displayed).
+	CanEdit bool `json:"canEdit,omitempty"`
 }
 
 // ReplyView is the quoted message shown above a reply.
@@ -590,6 +604,7 @@ func (s *Service) messageViews(ms []store.Message) []MessageView {
 		}
 		if v.Mine && m.Kind != KindSystem && !m.Deleted {
 			v.Status = messageStatus(&m)
+			v.CanEdit = s.editable(&m) == nil
 		}
 		if m.ReplyTo != "" && !m.Deleted {
 			v.Reply = s.replyView(m.ReplyTo)

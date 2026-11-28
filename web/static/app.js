@@ -544,7 +544,7 @@ function messageEl(m, first) {
   const actions = h('div', { class: 'actions-bar' });
   if (!m.deleted && canWrite) {
     actions.append(actBtn('react', ICON.smile, 'React'), actBtn('reply', ICON.reply, 'Reply'));
-    if (m.mine && m.kind === 'text') actions.append(actBtn('edit', ICON.edit, 'Edit'));
+    if (editable(m)) actions.append(actBtn('edit', ICON.edit, 'Edit'));
   }
   if (m.mine && !m.deleted) {
     actions.append(actBtn('info', ICON.info, 'Info'));
@@ -788,7 +788,10 @@ function onMessagesClick(e) {
     switch (btn.dataset.act) {
       case 'react': openReactPicker(m, btn); break;
       case 'reply': startReply(m); break;
-      case 'edit': startEdit(m); break;
+      case 'edit':
+        if (editable(m)) startEdit(m);
+        else toast(editRuleText());
+        break;
       case 'delete': deleteMessage(m); break;
       case 'info': showMessageInfo(m); break;
     }
@@ -914,12 +917,29 @@ async function sendText() {
       scheduleRefresh();
     }
   } catch (e) {
+    // Keep what was typed. A refused edit (the message was just seen, or is
+    // too old) leaves the text in the box so it can be sent as a new message.
     input.value = text;
     autoGrow();
-    if (editing) startEdit(editing);
-    else if (replyTo) startReply(replyTo);
-    toast(e.message, { error: true });
+    if (editing) toast(`${e.message}. You can send your text as a new message.`, { error: true });
+    else {
+      if (replyTo) startReply(replyTo);
+      toast(e.message, { error: true });
+    }
   }
+}
+
+// Own text messages can be edited until someone has seen them, and only
+// within the edit window after sending (the agent enforces this too).
+function editable(m) {
+  const windowMs = (state.me?.editWindowMin || 60) * 60e3;
+  return !!m.canEdit && Date.now() - m.sentAt < windowMs;
+}
+
+function editRuleText() {
+  const min = state.me?.editWindowMin || 60;
+  const span = min % 60 === 0 ? (min === 60 ? '1 hour' : `${min / 60} hours`) : `${min} minutes`;
+  return `Messages can be edited only until they are seen, and for ${span} after sending.`;
 }
 
 async function sendFiles(files) {
@@ -1008,6 +1028,12 @@ function handleEvent(ev) {
     }
     case 'update':
       if (ev.data.conv === state.active) updateMessage(ev.data);
+      if (state.editing?.id === ev.data.id && !editable(ev.data)) {
+        // Seen while being edited: stop editing but keep the typed text.
+        state.editing = null;
+        $('#compose-bar').classList.add('hidden');
+        toast(`${ev.data.deleted ? 'The message was deleted' : 'The message was just seen'}, so it can no longer be edited. You can send your text as a new message.`);
+      }
       scheduleRefresh();
       break;
     case 'status': {
@@ -1208,7 +1234,7 @@ function messageMenu(m, el, target) {
     live && (selected || m.text) ? { label: selected ? 'Copy selection' : 'Copy text', icon: ICON.copy, action: () => copyText(selected || m.text) } : null,
     link ? { label: 'Copy link', icon: ICON.copy, action: () => copyText(link.href) } : null,
     live && m.file ? { label: 'Download', icon: ICON.download, action: () => downloadFile(m.file) } : null,
-    m.mine && m.kind === 'text' && live && canWrite ? { label: 'Edit', icon: ICON.edit, action: () => startEdit(m) } : null,
+    editable(m) && canWrite ? { label: 'Edit', icon: ICON.edit, action: () => startEdit(m) } : null,
     m.mine && live ? { label: 'Info', icon: ICON.info, action: () => showMessageInfo(m) } : null,
     '-',
     m.mine && live && canWrite ? { label: 'Delete for everyone', icon: ICON.trash, danger: true, action: () => deleteMessage(m) } : null,
@@ -1515,7 +1541,8 @@ function wire() {
       const last = [...state.msgs].reverse().find((m) => m.mine && m.kind === 'text' && !m.deleted);
       if (last) {
         e.preventDefault();
-        startEdit(last);
+        if (editable(last)) startEdit(last);
+        else toast(editRuleText());
       }
     }
   });
