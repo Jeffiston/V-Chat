@@ -46,11 +46,11 @@ func New(o Options) *Tray {
 	return &Tray{opts: o, quit: make(chan struct{})}
 }
 
-// Notify shows a desktop notification; clicking it opens conv (where the
-// platform supports it).
-func (t *Tray) Notify(title, body, conv string) {
+// Notify shows a desktop notification; clicking it opens conv. A persistent
+// notification stays on screen until clicked (where the platform supports it).
+func (t *Tray) Notify(title, body, conv string, persistent bool) {
 	t.notifyMu.Lock()
-	err := t.nativeNotify(title, body, conv)
+	err := t.nativeNotify(title, body, conv, persistent)
 	t.notifyMu.Unlock()
 	if err != nil {
 		t.mu.Lock()

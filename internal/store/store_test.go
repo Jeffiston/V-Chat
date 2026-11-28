@@ -99,3 +99,32 @@ func TestReactionsReceiptsEditDelete(t *testing.T) {
 		t.Error("edited a deleted message")
 	}
 }
+
+func TestMarkReadUpToAndPins(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "vchat.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for i, id := range []string{"a", "b", "c"} {
+		st.InsertMessage(&Message{ID: id, Conv: "dm:x", From: "x", TS: int64(10 * (i + 1)), Kind: "text", Text: id})
+	}
+	refs, err := st.MarkRead("dm:x", 20)
+	if err != nil || len(refs) != 2 {
+		t.Fatalf("read up to 20: %v, %v", refs, err)
+	}
+	if n, _ := st.UnreadTotal(); n != 1 {
+		t.Fatalf("unread = %d", n)
+	}
+	if refs, _ = st.MarkRead("dm:x", 0); len(refs) != 1 || refs[0].ID != "c" {
+		t.Fatalf("read all: %v", refs)
+	}
+
+	st.SetPinned("g:1", 100)
+	st.SetPinned("dm:x", 200)
+	st.SetPinned("g:1", 0)
+	pins, _ := st.Pins()
+	if len(pins) != 1 || pins["dm:x"] != 200 {
+		t.Fatalf("pins = %v", pins)
+	}
+}

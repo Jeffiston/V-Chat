@@ -44,7 +44,9 @@ const ICON = {
   edit: 'M3 17.3V21h3.8l11-11.1-3.7-3.7L3 17.3ZM20.7 7a1 1 0 0 0 0-1.4l-2.3-2.3a1 1 0 0 0-1.4 0l-1.8 1.8 3.7 3.7L20.7 7Z',
   trash: 'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z',
   info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z',
+  pin: 'M16 3H8v2h1v5.2L6.5 13v2h4.8v6h1.4v-6h4.8v-2L15 10.2V5h1V3Z',
 };
+const SOUND_LABELS = { ping: 'Ping', chirp: 'Double chirp', triple: 'Triple beep', chime: 'Bright chime', off: 'Off' };
 const QUICK_EMOJI = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const PAGE = 60;
 const TYPING_SHOW_MS = 6000;
@@ -66,6 +68,8 @@ const state = {
   editing: null, // message being edited
   typing: new Map(), // conv -> Map(userId -> {name, until})
   typingSentAt: 0,
+  unreadMarker: null, // id of the first unread message when the chat was opened
+  unreadMarkerCount: 0,
 };
 
 // ---------------------------------------------------------------- API
@@ -336,21 +340,47 @@ function convItem(c) {
     preview = `${c.group.members.length} members`;
   }
   const cls = 'conv' + (state.active === c.id ? ' active' : '') + (c.unread ? ' unread' : '');
-  return h('button', { class: cls, type: 'button', 'data-id': c.id, onclick: () => openConv(c.id) },
+  const pinTitle = c.pinned ? 'Unpin' : 'Pin to top';
+  const row = h('div', { class: cls, role: 'button', tabindex: '0', 'data-id': c.id },
     convAvatar(c),
     h('div', { class: 'conv-body' },
       h('div', { class: 'conv-top' },
         h('span', { class: 'conv-title', text: c.title }),
+        c.pinned ? svg(ICON.pin, 'pin', 'Pinned') : null,
         h('span', { class: 'conv-time', text: last ? shortTime(last.ts) : '' })),
       h('div', { class: 'conv-bottom' },
         h('span', { class: 'conv-preview' + (typing ? ' typing' : ''), text: preview }),
-        c.unread ? h('span', { class: 'badge', text: c.unread > 99 ? '99+' : String(c.unread) }) : null)));
+        c.unread ? h('span', { class: 'badge', text: c.unread > 99 ? '99+' : String(c.unread) }) : null)),
+    h('button', {
+      class: 'pin-btn', type: 'button', title: pinTitle, 'aria-label': pinTitle,
+      onclick: (e) => { e.stopPropagation(); togglePin(c); },
+    }, svg(ICON.pin)));
+  row.addEventListener('click', () => openConv(c.id));
+  row.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === row) {
+      e.preventDefault();
+      openConv(c.id);
+    }
+  });
+  return row;
+}
+
+async function togglePin(c) {
+  try {
+    await api(`/api/conversations/${enc(c.id)}/pin`, { method: 'PUT', body: { pinned: !c.pinned } });
+    await loadConvs();
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
 }
 
 // ---------------------------------------------------------------- conversation
 
 async function openConv(id) {
-  if (state.active !== id) cancelCompose();
+  if (state.active !== id) {
+    cancelCompose();
+    state.unreadMarker = null;
+  }
   state.active = id;
   store('vchat.active', id);
   $('#app').classList.add('show-chat');
@@ -358,18 +388,27 @@ async function openConv(id) {
   $('#chat-view').classList.remove('hidden');
   renderConvs();
   renderHeader();
+  closeNotifications(id);
   $('#messages').replaceChildren();
   try {
-    const msgs = await api(`/api/conversations/${enc(id)}/messages?limit=${PAGE}`);
+    // Load at least all unread messages, so the chat can open at the first one.
+    const unread = convById(id)?.unread || 0;
+    const limit = Math.min(500, Math.max(PAGE, unread + 20));
+    const msgs = await api(`/api/conversations/${enc(id)}/messages?limit=${limit}`);
     if (state.active !== id) return;
     state.msgs = msgs;
-    state.hasMore = msgs.length === PAGE;
+    state.hasMore = msgs.length === limit;
+    const firstUnread = msgs.find(isUnread);
+    state.unreadMarker = firstUnread?.id || null;
+    state.unreadMarkerCount = msgs.filter(isUnread).length;
     renderMessages();
-    scrollToEnd();
+    const divider = $('#messages .unread-divider');
+    if (divider) divider.scrollIntoView({ block: 'start' });
+    else scrollToEnd();
+    updateToBottom();
   } catch (e) {
     toast(e.message, { error: true });
   }
-  markRead();
   sendUIState();
   if (window.matchMedia('(pointer: fine)').matches) $('#input').focus();
 }
@@ -394,6 +433,10 @@ function renderHeader() {
   sub.classList.remove('online', 'typing');
   $('#chat-title').classList.toggle('clickable', c.kind === 'group');
   $('#chat-info').classList.toggle('hidden', c.kind !== 'group');
+  const pin = $('#chat-pin');
+  pin.setAttribute('aria-pressed', String(!!c.pinned));
+  pin.title = c.pinned ? 'Unpin' : 'Pin to top';
+  pin.setAttribute('aria-label', pin.title);
   const typing = typingLabel(c.id, c.kind === 'group');
   if (typing) {
     sub.textContent = typing;
@@ -422,8 +465,12 @@ function isFirst(m, prev) {
     !sameDay(new Date(prev.ts), new Date(m.ts));
 }
 
+const isUnread = (m) => !m.mine && !m.read && m.kind !== 'system';
+
 function renderMessages() {
   const box = $('#messages');
+  readObserver.disconnect();
+  visibleIds.clear();
   const nodes = [];
   if (state.hasMore) nodes.push(h('div', { class: 'load-more', text: 'Scroll up for older messages' }));
   let prev = null;
@@ -432,6 +479,7 @@ function renderMessages() {
     prev = m;
   }
   box.replaceChildren(...nodes);
+  box.querySelectorAll('.msg.unread-msg').forEach((el) => readObserver.observe(el));
 }
 
 // rerender redraws all messages, keeping the scroll position.
@@ -449,11 +497,15 @@ function messageNodes(m, prev) {
   if (!prev || !sameDay(new Date(prev.ts), new Date(m.ts))) {
     out.push(h('div', { class: 'day', text: dayLabel(m.ts) }));
   }
+  if (m.id === state.unreadMarker) {
+    const n = state.unreadMarkerCount;
+    out.push(h('div', { class: 'unread-divider', text: n === 1 ? '1 unread message' : `${n} unread messages` }));
+  }
   if (m.kind === 'system') {
     out.push(h('div', { class: 'sys', 'data-id': m.id, text: m.text }));
     return out;
   }
-  out.push(messageEl(m, isFirst(m, prev)));
+  out.push(messageEl(m, isFirst(m, prev) || m.id === state.unreadMarker));
   return out;
 }
 
@@ -493,7 +545,7 @@ function messageEl(m, first) {
     actions.append(actBtn('info', ICON.info, 'Info'));
     if (canWrite) actions.append(actBtn('delete', ICON.trash, 'Delete for everyone'));
   }
-  return h('div', { class: 'msg ' + (m.mine ? 'out' : 'in') + (first ? ' first' : ''), 'data-id': m.id },
+  return h('div', { class: 'msg ' + (m.mine ? 'out' : 'in') + (first ? ' first' : '') + (isUnread(m) ? ' unread-msg' : ''), 'data-id': m.id },
     bubble, actions.childElementCount ? actions : null);
 }
 
@@ -509,12 +561,28 @@ function quoteEl(r) {
   return el;
 }
 
+// ✓ sent, ✓✓ delivered, ○ read (the recipient opened the chat and scrolled
+// to the message).
 function tickNode(status) {
   const titles = {
     sent: 'Sent — waiting for the recipient to come online',
     delivered: 'Delivered',
     read: 'Read',
   };
+  if (status === 'read') {
+    const NS = 'http://www.w3.org/2000/svg';
+    const s = document.createElementNS(NS, 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('class', 'tick read');
+    const t = document.createElementNS(NS, 'title');
+    t.textContent = titles.read;
+    const c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', '12');
+    c.setAttribute('cy', '12');
+    c.setAttribute('r', '6.2');
+    s.append(t, c);
+    return s;
+  }
   return svg(status === 'sent' ? ICON.tick : ICON.ticks, `tick ${status}`, titles[status]);
 }
 
@@ -564,8 +632,11 @@ function addMessage(m) {
   const stick = m.mine || nearBottom();
   const prev = state.msgs[state.msgs.length - 1] || null;
   state.msgs.push(m);
-  $('#messages').append(...messageNodes(m, prev));
+  const nodes = messageNodes(m, prev);
+  $('#messages').append(...nodes);
+  for (const el of nodes) if (el.classList.contains('unread-msg')) readObserver.observe(el);
   if (stick) scrollToEnd();
+  updateToBottom();
 }
 
 function updateMessage(m) {
@@ -573,7 +644,12 @@ function updateMessage(m) {
   if (i < 0) return;
   state.msgs[i] = m;
   const old = $(`.msg[data-id="${CSS.escape(m.id)}"]`);
-  if (old) old.replaceWith(messageEl(m, old.classList.contains('first')));
+  if (old) {
+    const el = messageEl(m, old.classList.contains('first'));
+    readObserver.unobserve(old);
+    old.replaceWith(el);
+    if (el.classList.contains('unread-msg')) readObserver.observe(el);
+  }
   // Replies quoting this message show its new text.
   if (state.msgs.some((x) => x.reply?.id === m.id)) rerender();
 }
@@ -615,12 +691,74 @@ async function jumpTo(id) {
   el.classList.add('flash');
 }
 
-async function markRead(force = false) {
+// ---------------------------------------------------------------- reading
+
+// A message counts as read only once it has been on screen while this window
+// had focus. The agent is told "read up to <ts of the newest seen message>";
+// a notification alone never marks anything as read.
+const visibleIds = new Set();
+const readObserver = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    const id = e.target.dataset.id;
+    const tall = e.rootBounds && e.intersectionRect.height >= e.rootBounds.height * 0.5;
+    if (e.isIntersecting && (e.intersectionRatio >= 0.5 || tall)) visibleIds.add(id);
+    else visibleIds.delete(id);
+  }
+  scheduleReadFlush();
+}, { root: document.getElementById('messages'), threshold: [0, 0.5, 1] });
+
+let readTimer = null;
+function scheduleReadFlush() {
+  clearTimeout(readTimer);
+  readTimer = setTimeout(flushRead, 300);
+}
+
+async function flushRead() {
   const c = activeConv();
-  if (!c || (!c.unread && !force) || document.visibilityState !== 'visible') return;
-  c.unread = 0;
+  if (!c || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+  let upTo = 0;
+  for (const id of visibleIds) {
+    const m = msgById(id);
+    if (m && isUnread(m) && m.ts > upTo) upTo = m.ts;
+  }
+  if (!upTo) return;
+  let left = 0;
+  for (const m of state.msgs) {
+    if (!isUnread(m)) continue;
+    if (m.ts > upTo) {
+      left++;
+      continue;
+    }
+    m.read = true;
+    visibleIds.delete(m.id);
+    const el = $(`.msg[data-id="${CSS.escape(m.id)}"]`);
+    if (el) {
+      el.classList.remove('unread-msg');
+      readObserver.unobserve(el);
+    }
+  }
+  c.unread = left;
   renderConvs();
-  try { await api(`/api/conversations/${enc(c.id)}/read`, { method: 'POST' }); } catch { /* ignore */ }
+  updateToBottom();
+  closeNotifications(c.id);
+  try {
+    await api(`/api/conversations/${enc(c.id)}/read`, { method: 'POST', body: { upTo } });
+  } catch { /* retried on the next scroll */ }
+  scheduleRefresh();
+}
+
+// The "jump to latest" button shows how many unread messages are below.
+function updateToBottom() {
+  const btn = $('#to-bottom');
+  if (!state.active) {
+    btn.classList.add('hidden');
+    return;
+  }
+  const unread = state.msgs.filter(isUnread).length;
+  btn.classList.toggle('hidden', nearBottom(200) && !unread);
+  const badge = $('#to-bottom-count');
+  badge.textContent = unread > 99 ? '99+' : String(unread);
+  badge.classList.toggle('hidden', !unread);
 }
 
 // ---------------------------------------------------------------- message actions
@@ -818,7 +956,8 @@ async function sendFiles(files) {
 function autoGrow() {
   const t = $('#input');
   t.style.height = 'auto';
-  t.style.height = Math.min(t.scrollHeight, 160) + 'px';
+  t.style.height = Math.min(t.scrollHeight + 2, 160) + 'px';
+  t.classList.toggle('scroll', t.scrollHeight + 2 > 160);
 }
 
 // ---------------------------------------------------------------- events
@@ -858,10 +997,7 @@ function handleEvent(ev) {
     case 'message': {
       const m = ev.data;
       if (!m.mine) clearTyping(m.conv, m.from);
-      if (m.conv === state.active) {
-        addMessage(m);
-        if (!m.mine && document.hasFocus()) markRead(true);
-      }
+      if (m.conv === state.active) addMessage(m);
       scheduleRefresh();
       break;
     }
@@ -887,6 +1023,7 @@ function handleEvent(ev) {
       break;
     case 'peer':
     case 'group':
+    case 'pins':
       scheduleRefresh();
       break;
     case 'unread':
@@ -907,14 +1044,33 @@ function handleEvent(ev) {
 // shows native notifications.
 const canWebNotify = () => 'Notification' in window && Notification.permission === 'granted';
 
+const shownNotes = new Map(); // conv -> Notification
+
 function showNotification(n) {
   if (!canWebNotify()) return;
-  const note = new Notification(n.title, { body: n.body, icon: '/logo.png', tag: n.conv });
+  const note = new Notification(n.title, {
+    body: n.body,
+    icon: '/logo.png',
+    tag: n.conv,
+    renotify: true,
+    silent: true, // V-Chat plays its own sound
+    requireInteraction: !!n.persistent, // stays until the chat is opened
+  });
+  shownNotes.set(n.conv, note);
   note.onclick = () => {
     window.focus();
     if (n.conv) openConv(n.conv);
     note.close();
   };
+  note.onclose = () => { if (shownNotes.get(n.conv) === note) shownNotes.delete(n.conv); };
+}
+
+function closeNotifications(conv) {
+  const note = shownNotes.get(conv);
+  if (note) {
+    shownNotes.delete(conv);
+    note.close();
+  }
 }
 
 function requestWebNotifications() {
@@ -1044,22 +1200,34 @@ function openSettings() {
   const me = state.me;
   $('#set-name').value = me.name;
   $('#set-notify').checked = me.notifications;
+  $('#set-persistent').checked = me.persistentNotify;
   $('#set-preview').checked = me.notifyPreview;
   $('#set-receipts').checked = me.readReceipts;
-  $('#set-autostart-row').classList.toggle('hidden', !me.autostartAvailable);
+  const sel = $('#set-sound');
+  sel.replaceChildren(...[...(me.sounds || []), 'off'].map((n) => h('option', { value: n, text: SOUND_LABELS[n] || n })));
+  sel.value = me.sound || 'off';
+  $('#set-system').classList.toggle('hidden', !me.autostartAvailable);
   $('#set-autostart').checked = !!me.autostart;
   $('#set-autostart-label').textContent = me.os === 'windows' ? 'Start V-Chat when Windows starts' : 'Start V-Chat when I sign in';
   renderBrowserNotify();
+  $('#about-version').textContent = me.version;
+  const donate = $('#donate');
+  const url = /^https?:\/\//i.test(me.donateURL || '') ? me.donateURL : '';
+  donate.classList.toggle('hidden', !url);
+  if (url) donate.href = url;
   const rows = [
     ['Your ID', me.id],
     ['Computer', me.host],
     ['LAN address', me.addrs.join(', ') || '—'],
     ['P2P port', String(me.p2pPort)],
-    ['Version', me.version],
   ];
   $('#about').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]));
   $('#dlg-settings').showModal();
-  $('#set-name').select();
+  $('#set-name').focus();
+}
+
+function previewSound(name) {
+  if (name && name !== 'off') api(`/api/sounds/${enc(name)}/play`, { method: 'POST' }).catch(() => {});
 }
 
 async function saveSettings(e) {
@@ -1067,7 +1235,9 @@ async function saveSettings(e) {
   const body = {
     name: $('#set-name').value,
     notifications: $('#set-notify').checked,
+    persistentNotify: $('#set-persistent').checked,
     notifyPreview: $('#set-preview').checked,
+    sound: $('#set-sound').value,
     readReceipts: $('#set-receipts').checked,
   };
   if (state.me.autostartAvailable) body.autostart = $('#set-autostart').checked;
@@ -1105,6 +1275,11 @@ function wire() {
   $('#new-group').addEventListener('click', () => openNewGroup().catch((e) => toast(e.message, { error: true })));
   $('#group-form').addEventListener('submit', createGroup);
   $('#me-btn').addEventListener('click', openSettings);
+  $('#settings-btn').addEventListener('click', openSettings);
+  $('#sound-preview').addEventListener('click', () => previewSound($('#set-sound').value));
+  $('#set-sound').addEventListener('change', (e) => previewSound(e.target.value));
+  $('#chat-pin').addEventListener('click', () => { const c = activeConv(); if (c) togglePin(c); });
+  $('#to-bottom').addEventListener('click', () => { scrollToEnd(); updateToBottom(); });
   $('#settings-form').addEventListener('submit', saveSettings);
   $('#chat-info').addEventListener('click', () => openGroupInfo().catch((e) => toast(e.message, { error: true })));
   $('#chat-title').addEventListener('click', () => { if (activeConv()?.kind === 'group') openGroupInfo(); });
@@ -1166,7 +1341,11 @@ function wire() {
     if (!$('#composer').classList.contains('hidden')) sendFiles([...e.dataTransfer.files]);
   });
 
-  $('#messages').addEventListener('scroll', () => { closeReactPicker(); if ($('#messages').scrollTop < 80) loadOlder(); });
+  $('#messages').addEventListener('scroll', () => {
+    closeReactPicker();
+    updateToBottom();
+    if ($('#messages').scrollTop < 80) loadOlder();
+  });
   $('#lightbox').addEventListener('click', (e) => { if (e.target.id !== 'lightbox-dl') $('#lightbox').classList.add('hidden'); });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#react-picker, [data-act="react"]')) closeReactPicker();
@@ -1177,8 +1356,8 @@ function wire() {
     if (!$('#lightbox').classList.contains('hidden')) $('#lightbox').classList.add('hidden');
   });
 
-  document.addEventListener('visibilitychange', () => { sendUIState(); markRead(); });
-  window.addEventListener('focus', () => { sendUIState(); markRead(); });
+  document.addEventListener('visibilitychange', () => { sendUIState(); flushRead(); });
+  window.addEventListener('focus', () => { sendUIState(); flushRead(); });
   window.addEventListener('blur', sendUIState);
   window.addEventListener('hashchange', openFromHash);
   setInterval(sendUIState, 20000);

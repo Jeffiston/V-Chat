@@ -41,7 +41,7 @@ func TestReadReceipts(t *testing.T) {
 	// Direct chat: blue ticks once Bob opens the chat.
 	m, _ := a.svc.SendText(DMConv(b.id.ID), "read me", "")
 	eventually(t, "delivered", func() bool { return a.msg(DMConv(b.id.ID), m.ID).Status == "delivered" })
-	if err := b.svc.MarkRead(DMConv(a.id.ID)); err != nil {
+	if err := b.svc.MarkRead(DMConv(a.id.ID), 0); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "read", func() bool { return a.msg(DMConv(b.id.ID), m.ID).Status == "read" })
@@ -56,12 +56,12 @@ func TestReadReceipts(t *testing.T) {
 	eventually(t, "group arrives", func() bool { gb, _ := b.st.Group(g.ID); gc, _ := c.st.Group(g.ID); return gb != nil && gc != nil })
 	gm, _ := a.svc.SendText(conv, "team, read this", "")
 	eventually(t, "group delivered", func() bool { return a.msg(conv, gm.ID).Status == "delivered" })
-	b.svc.MarkRead(conv)
+	b.svc.MarkRead(conv, 0)
 	time.Sleep(300 * time.Millisecond)
 	if st := a.msg(conv, gm.ID).Status; st != "delivered" {
 		t.Fatalf("status after one reader = %s", st)
 	}
-	c.svc.MarkRead(conv)
+	c.svc.MarkRead(conv, 0)
 	eventually(t, "group read", func() bool { return a.msg(conv, gm.ID).Status == "read" })
 }
 
@@ -71,7 +71,7 @@ func TestReadReceiptsDisabled(t *testing.T) {
 	b.svc.cfg.Update(func(s *config.Settings) { s.ReadReceipts = false })
 	m, _ := a.svc.SendText(DMConv(b.id.ID), "private", "")
 	eventually(t, "delivered", func() bool { return a.msg(DMConv(b.id.ID), m.ID).Status == "delivered" })
-	b.svc.MarkRead(DMConv(a.id.ID))
+	b.svc.MarkRead(DMConv(a.id.ID), 0)
 	time.Sleep(300 * time.Millisecond)
 	if st := a.msg(DMConv(b.id.ID), m.ID).Status; st != "delivered" {
 		t.Fatalf("status = %s", st)

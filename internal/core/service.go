@@ -18,23 +18,27 @@ import (
 	"github.com/Jeffiston/V-Chat/internal/discovery"
 	"github.com/Jeffiston/V-Chat/internal/identity"
 	"github.com/Jeffiston/V-Chat/internal/p2p"
+	"github.com/Jeffiston/V-Chat/internal/sound"
 	"github.com/Jeffiston/V-Chat/internal/store"
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.2.0-dev"
+var Version = "0.3.0-dev"
 
-// Notifier shows desktop notifications and the unread badge (tray). conv is
-// the conversation to open when the notification is clicked.
+// Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {
-	Notify(title, body, conv string)
+	Notify(n Notification)
 	SetUnread(n int)
 }
 
 type nopNotifier struct{}
 
-func (nopNotifier) Notify(string, string, string) {}
-func (nopNotifier) SetUnread(int)                 {}
+func (nopNotifier) Notify(Notification) {}
+func (nopNotifier) SetUnread(int)       {}
+
+// DonateURL is the default "Buy me a coffee" link (set with -ldflags; the
+// donateURL setting in config.json overrides it). Empty hides the link.
+var DonateURL = ""
 
 // Autostarter registers the app to start at sign-in.
 type Autostarter interface {
@@ -44,13 +48,15 @@ type Autostarter interface {
 
 // Options configures a Service.
 type Options struct {
-	Config        *config.Config
-	Identity      *identity.Identity
-	Store         *store.Store
-	Blobs         *BlobStore
-	Client        *p2p.Client
-	P2PPort       int
-	Autostart     Autostarter // nil if starting at sign-in is not available
+	Config    *config.Config
+	Identity  *identity.Identity
+	Store     *store.Store
+	Blobs     *BlobStore
+	Client    *p2p.Client
+	P2PPort   int
+	Autostart Autostarter // nil if starting at sign-in is not available
+	// PlaySound plays a notification sound (nil: no sounds).
+	PlaySound     func(name string)
 	OnlineTimeout time.Duration
 	Logf          func(format string, args ...any)
 }
@@ -64,6 +70,7 @@ type Service struct {
 	client    *p2p.Client
 	p2pPort   int
 	autostart Autostarter
+	playSound func(string)
 	timeout   time.Duration
 	logf      func(string, ...any)
 
@@ -80,6 +87,7 @@ type Service struct {
 	workers  map[string]*worker
 	lastTS   int64
 	typingAt map[string]time.Time // conv -> last typing notice we sent
+	soundAt  time.Time            // last notification sound
 }
 
 type uiState struct {
@@ -120,6 +128,7 @@ func New(o Options) *Service {
 		client:    o.Client,
 		p2pPort:   o.P2PPort,
 		autostart: o.Autostart,
+		playSound: o.PlaySound,
 		timeout:   o.OnlineTimeout,
 		logf:      o.Logf,
 		Bus:       NewBus(),
@@ -302,26 +311,49 @@ func (s *Service) AttachUI() (detach func()) {
 	}
 }
 
-// Notification is shown by the UI (browser notification) when it is open.
+// Notification describes a new-message pop-up. Conv is the chat to open
+// when it is clicked; Persistent keeps it on screen until then.
 type Notification struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	Conv  string `json:"conv"`
+	Title      string `json:"title"`
+	Body       string `json:"body"`
+	Conv       string `json:"conv"`
+	Persistent bool   `json:"persistent"`
 }
 
-// notify shows a notification. When a chat window is open and allowed to
-// show browser notifications, the window shows it (clicking it focuses the
-// window on the right chat); otherwise the tray shows a native one.
+// notify shows a notification and plays the notification sound. When a
+// chat window is open and allowed to show browser notifications, the window
+// shows it (clicking it focuses the window on the right chat); otherwise the
+// tray shows a native one. A notification never marks anything as read.
 func (s *Service) notify(title, body, conv string) {
+	c := s.cfg.Get()
+	n := Notification{Title: title, Body: body, Conv: conv, Persistent: c.PersistentNotify}
 	s.mu.Lock()
 	viaUI := s.uiConns > 0 && s.ui.webNotify
-	n := s.notifier
+	notifier := s.notifier
+	playSound := s.playSound != nil && c.Sound != sound.Off && c.Sound != "" && time.Since(s.soundAt) > 2*time.Second
+	if playSound {
+		s.soundAt = time.Now()
+	}
 	s.mu.Unlock()
+	if playSound {
+		go s.playSound(c.Sound)
+	}
 	if viaUI {
-		s.Bus.Publish(Event{Type: "notify", Data: Notification{Title: title, Body: body, Conv: conv}})
+		s.Bus.Publish(Event{Type: "notify", Data: n})
 		return
 	}
-	go n.Notify(title, body, conv)
+	go notifier.Notify(n)
+}
+
+// PreviewSound plays a notification sound (from the settings dialog).
+func (s *Service) PreviewSound(name string) error {
+	if !sound.Valid(name) {
+		return ErrBadRequest
+	}
+	if s.playSound != nil && name != sound.Off {
+		go s.playSound(name)
+	}
+	return nil
 }
 
 func (s *Service) uiWatching(conv string) bool {
@@ -343,6 +375,11 @@ type Me struct {
 	NotifyPreview bool     `json:"notifyPreview"`
 	ReadReceipts  bool     `json:"readReceipts"`
 	MaxFileMB     int      `json:"maxFileMB"`
+	// PersistentNotify keeps pop-ups on screen until the chat is opened.
+	PersistentNotify bool     `json:"persistentNotify"`
+	Sound            string   `json:"sound"`
+	Sounds           []string `json:"sounds"`
+	DonateURL        string   `json:"donateURL"`
 	// Autostart reports whether V-Chat starts at sign-in; AutostartAvailable
 	// is false when it cannot be configured (e.g. a "go run" build).
 	Autostart          bool `json:"autostart"`
@@ -357,6 +394,10 @@ func (s *Service) Me() Me {
 		ID: s.id.ID, Name: c.Name, Host: host, OS: runtime.GOOS, Addrs: discovery.LocalIPv4s(),
 		P2PPort: s.p2pPort, Version: Version, Notifications: c.Notifications, NotifyPreview: c.NotifyPreview,
 		ReadReceipts: c.ReadReceipts, MaxFileMB: c.MaxFileMB,
+		PersistentNotify: c.PersistentNotify, Sound: c.Sound, Sounds: sound.Names, DonateURL: DonateURL,
+	}
+	if c.DonateURL != "" {
+		me.DonateURL = c.DonateURL
 	}
 	if s.autostart != nil {
 		me.AutostartAvailable = true
@@ -378,6 +419,9 @@ type SettingsUpdate struct {
 	NotifyPreview *bool   `json:"notifyPreview"`
 	ReadReceipts  *bool   `json:"readReceipts"`
 	Autostart     *bool   `json:"autostart"`
+
+	PersistentNotify *bool   `json:"persistentNotify"`
+	Sound            *string `json:"sound"`
 }
 
 // UpdateSettings applies a settings change.
@@ -389,6 +433,9 @@ func (s *Service) UpdateSettings(u SettingsUpdate) (Me, error) {
 			return Me{}, ErrBadRequest
 		}
 		u.Name = &n
+	}
+	if u.Sound != nil && !sound.Valid(*u.Sound) {
+		return Me{}, ErrBadRequest
 	}
 	err := s.cfg.Update(func(c *config.Settings) {
 		if u.Name != nil && *u.Name != c.Name {
@@ -403,6 +450,12 @@ func (s *Service) UpdateSettings(u SettingsUpdate) (Me, error) {
 		}
 		if u.ReadReceipts != nil {
 			c.ReadReceipts = *u.ReadReceipts
+		}
+		if u.PersistentNotify != nil {
+			c.PersistentNotify = *u.PersistentNotify
+		}
+		if u.Sound != nil {
+			c.Sound = *u.Sound
 		}
 	})
 	if err != nil {
@@ -584,13 +637,15 @@ func (s *Service) reactionViews(rs []store.Reaction) []ReactionView {
 
 // ConvView is a conversation in the chat list.
 type ConvView struct {
-	ID     string       `json:"id"`
-	Kind   string       `json:"kind"` // dm | group
-	Title  string       `json:"title"`
-	Peer   *PeerView    `json:"peer,omitempty"`
-	Group  *GroupView   `json:"group,omitempty"`
-	Last   *MessageView `json:"last,omitempty"`
-	Unread int          `json:"unread"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"` // dm | group
+	Title    string `json:"title"`
+	Pinned   bool   `json:"pinned"`
+	pinnedAt int64
+	Peer     *PeerView    `json:"peer,omitempty"`
+	Group    *GroupView   `json:"group,omitempty"`
+	Last     *MessageView `json:"last,omitempty"`
+	Unread   int          `json:"unread"`
 }
 
 // Conversations returns every DM (one per known peer) and every group.
@@ -607,8 +662,14 @@ func (s *Service) Conversations() ([]ConvView, error) {
 	if err != nil {
 		return nil, err
 	}
+	pins, err := s.st.Pins()
+	if err != nil {
+		return nil, err
+	}
 	var out []ConvView
 	add := func(v ConvView) {
+		v.pinnedAt = pins[v.ID]
+		v.Pinned = v.pinnedAt > 0
 		if st := stats[v.ID]; st != nil {
 			v.Unread = st.Unread
 			if st.Last != nil {
@@ -631,6 +692,10 @@ func (s *Service) Conversations() ([]ConvView, error) {
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
+		// Pinned chats first, the most recently pinned on top.
+		if a.pinnedAt != b.pinnedAt {
+			return a.pinnedAt > b.pinnedAt
+		}
 		at, bt := int64(0), int64(0)
 		if a.Last != nil {
 			at = a.Last.TS
@@ -673,9 +738,28 @@ func (s *Service) Messages(conv string, before int64, limit int) ([]MessageView,
 	return s.messageViews(ms), nil
 }
 
-// MarkRead marks a conversation as read and sends read receipts.
-func (s *Service) MarkRead(conv string) error {
-	refs, err := s.st.MarkRead(conv)
+// SetPinned pins a conversation to the top of the chat list (or unpins it).
+// Pins are local to this computer.
+func (s *Service) SetPinned(conv string, pinned bool) error {
+	if _, err := s.Conversation(conv); err != nil {
+		return err
+	}
+	var at int64
+	if pinned {
+		at = time.Now().UnixMilli()
+	}
+	if err := s.st.SetPinned(conv, at); err != nil {
+		return err
+	}
+	s.Bus.Publish(Event{Type: "pins"})
+	return nil
+}
+
+// MarkRead marks a conversation as read up to local time upTo (the newest
+// message the user has actually seen; 0 = everything) and sends read
+// receipts for those messages.
+func (s *Service) MarkRead(conv string, upTo int64) error {
+	refs, err := s.st.MarkRead(conv, upTo)
 	if err != nil {
 		return err
 	}

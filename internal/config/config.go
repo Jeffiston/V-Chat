@@ -35,8 +35,14 @@ type Settings struct {
 	Notifications bool     `json:"notifications"`
 	NotifyPreview bool     `json:"notifyPreview"`
 	ReadReceipts  bool     `json:"readReceipts"`
-	AppWindow     bool     `json:"appWindow"`
-	UIToken       string   `json:"uiToken"`
+	// PersistentNotify keeps notifications on screen until the chat is opened.
+	PersistentNotify bool `json:"persistentNotify"`
+	// Sound played for new messages: ping, chirp, triple, chime or off.
+	Sound string `json:"sound"`
+	// DonateURL is shown as "Buy me a coffee" in the About section (hidden if empty).
+	DonateURL string `json:"donateURL"`
+	AppWindow bool   `json:"appWindow"`
+	UIToken   string `json:"uiToken"`
 }
 
 // Config wraps Settings with thread-safe access and persistence.
@@ -90,6 +96,9 @@ func Load(dataDir string) (*Config, error) {
 		NotifyPreview: true,
 		ReadReceipts:  true,
 		AppWindow:     true,
+
+		PersistentNotify: true,
+		Sound:            "chirp",
 	}
 	data, err := os.ReadFile(c.path)
 	switch {

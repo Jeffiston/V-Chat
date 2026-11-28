@@ -83,6 +83,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/conversations/{conv}/messages", s.postMessage)
 	api.HandleFunc("POST /api/conversations/{conv}/read", s.postRead)
 	api.HandleFunc("POST /api/conversations/{conv}/typing", s.postTyping)
+	api.HandleFunc("PUT /api/conversations/{conv}/pin", s.putPin)
+	api.HandleFunc("POST /api/sounds/{name}/play", s.playSound)
 	api.HandleFunc("PATCH /api/messages/{id}", s.patchMessage)
 	api.HandleFunc("DELETE /api/messages/{id}", s.deleteMessage)
 	api.HandleFunc("POST /api/messages/{id}/react", s.postReact)
@@ -295,8 +297,16 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusBadRequest, "missing file")
 }
 
+// postRead marks a chat as read up to the newest message the user has seen
+// ({"upTo": <message ts>}; an empty body marks everything).
 func (s *Server) postRead(w http.ResponseWriter, r *http.Request) {
-	if err := s.svc.MarkRead(r.PathValue("conv")); err != nil {
+	var body struct {
+		UpTo int64 `json:"upTo"`
+	}
+	if r.ContentLength != 0 && !readJSON(w, r, &body) {
+		return
+	}
+	if err := s.svc.MarkRead(r.PathValue("conv"), body.UpTo); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -305,6 +315,28 @@ func (s *Server) postRead(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) postTyping(w http.ResponseWriter, r *http.Request) {
 	if err := s.svc.SendTyping(r.PathValue("conv")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) putPin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Pinned bool `json:"pinned"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := s.svc.SetPinned(r.PathValue("conv"), body.Pinned); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) playSound(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.PreviewSound(r.PathValue("name")); err != nil {
 		s.fail(w, err)
 		return
 	}

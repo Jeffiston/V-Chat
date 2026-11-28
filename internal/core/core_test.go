@@ -23,19 +23,20 @@ import (
 )
 
 type node struct {
-	name string
-	id   *identity.Identity
-	svc  *Service
-	st   *store.Store
-	srv  *httptest.Server
-	port int
-	ntf  *recNotifier
+	name   string
+	id     *identity.Identity
+	svc    *Service
+	st     *store.Store
+	srv    *httptest.Server
+	port   int
+	ntf    *recNotifier
+	sounds chan string
 }
 
 type recNotifier struct{ ch chan string }
 
-func (r *recNotifier) Notify(title, body, conv string) { r.ch <- title + ": " + body }
-func (r *recNotifier) SetUnread(int)                   {}
+func (r *recNotifier) Notify(n Notification) { r.ch <- n.Title + ": " + n.Body }
+func (r *recNotifier) SetUnread(int)         {}
 
 func newNode(t *testing.T, name string) *node {
 	t.Helper()
@@ -63,7 +64,9 @@ func newNode(t *testing.T, name string) *node {
 			t.Logf(format, args...)
 		}
 	}
-	svc := New(Options{Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id), Logf: logf})
+	sounds := make(chan string, 100)
+	svc := New(Options{Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id), Logf: logf,
+		PlaySound: func(name string) { sounds <- name }})
 	srv := httptest.NewServer(p2p.NewServer(id, svc, discovery.LANPolicy(nil), 1<<30, logf))
 	u, _ := url.Parse(srv.URL)
 	port, _ := strconv.Atoi(u.Port())
@@ -73,7 +76,7 @@ func newNode(t *testing.T, name string) *node {
 	ctx, cancel := context.WithCancel(context.Background())
 	go svc.Run(ctx)
 	t.Cleanup(func() { done.Store(true); cancel(); srv.Close(); st.Close() })
-	return &node{name: name, id: id, svc: svc, st: st, srv: srv, port: port, ntf: ntf}
+	return &node{name: name, id: id, svc: svc, st: st, srv: srv, port: port, ntf: ntf, sounds: sounds}
 }
 
 // see simulates a discovery announcement of b received by a.
@@ -147,7 +150,7 @@ func TestDirectMessageDelivery(t *testing.T) {
 	if err != nil || conv.Unread != 1 || conv.Title != "Alice" {
 		t.Fatalf("conv = %+v, %v", conv, err)
 	}
-	if err := b.svc.MarkRead(DMConv(a.id.ID)); err != nil {
+	if err := b.svc.MarkRead(DMConv(a.id.ID), 0); err != nil {
 		t.Fatal(err)
 	}
 	if n, _ := b.st.UnreadTotal(); n != 0 {

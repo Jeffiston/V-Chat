@@ -20,6 +20,9 @@
           <span id="me-sub" class="me-sub">Connecting…</span>
         </span>
       </button>
+      <button id="settings-btn" class="icon-btn" type="button" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.47.47 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61l-2.01-1.58ZM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2Z"/></svg>
+      </button>
       <button id="new-group" class="icon-btn" type="button" title="New group" aria-label="New group">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 2c-2.7 0-6 1.3-6 3.5V19h9v-2.5c0-1 .4-1.9 1.1-2.6A9.6 9.6 0 0 0 8 13Zm8 0c-.4 0-.8 0-1.3.1 1 .8 1.3 1.8 1.3 2.9V19h3v-2h2v-2h-2v-2h-2.2Z"/></svg>
       </button>
@@ -50,11 +53,18 @@
           <span id="chat-name" class="chat-name"></span>
           <span id="chat-sub" class="sub"></span>
         </button>
+        <button class="icon-btn" id="chat-pin" type="button" title="Pin to top" aria-label="Pin to top" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3H8v2h1v5.2L6.5 13v2h4.8v6h1.4v-6h4.8v-2L15 10.2V5h1V3Z"/></svg>
+        </button>
         <button class="icon-btn" id="chat-info" type="button" title="Group info" aria-label="Group info">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z"/></svg>
         </button>
       </header>
       <div class="messages" id="messages" tabindex="0"></div>
+      <button type="button" class="to-bottom hidden" id="to-bottom" title="Go to the latest message" aria-label="Go to the latest message">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.4 8.6 12 13.2l4.6-4.6L18 10l-6 6-6-6z"/></svg>
+        <span class="badge hidden" id="to-bottom-count"></span>
+      </button>
       <div class="notice hidden" id="composer-notice"></div>
       <div class="compose-bar hidden" id="compose-bar">
         <div class="cb-text"><span id="cb-title" class="cb-title"></span><span id="cb-preview" class="cb-preview"></span></div>
@@ -116,16 +126,47 @@
 
 <dialog id="dlg-settings" class="dlg">
   <form method="dialog" id="settings-form">
-    <h2>Profile and settings</h2>
+    <h2>Settings</h2>
+
+    <h3>Profile</h3>
     <label class="field">Your name (shown to others)
       <input id="set-name" maxlength="64" required>
     </label>
+
+    <h3>Notifications</h3>
     <label class="check"><input type="checkbox" id="set-notify"> Show pop-up notifications for new messages</label>
-    <label class="check"><input type="checkbox" id="set-preview"> Show message text in notifications</label>
-    <label class="check"><input type="checkbox" id="set-receipts"> Send read receipts (blue ticks)</label>
-    <label class="check" id="set-autostart-row"><input type="checkbox" id="set-autostart"> <span id="set-autostart-label">Start V-Chat when I sign in</span></label>
+    <label class="check"><input type="checkbox" id="set-persistent"> Keep pop-ups on screen until I open the chat</label>
+    <label class="check"><input type="checkbox" id="set-preview"> Show message text in pop-ups</label>
+    <div class="field">Sound
+      <div class="row">
+        <select id="set-sound" aria-label="Notification sound"></select>
+        <button type="button" class="btn" id="sound-preview" title="Play">▶ Play</button>
+      </div>
+    </div>
     <div class="browser-notify" id="browser-notify"></div>
-    <dl class="about" id="about"></dl>
+
+    <h3>Privacy</h3>
+    <label class="check"><input type="checkbox" id="set-receipts"> Send read receipts (○ when you have seen a message)</label>
+
+    <div id="set-system">
+      <h3>System</h3>
+      <label class="check" id="set-autostart-row"><input type="checkbox" id="set-autostart"> <span id="set-autostart-label">Start V-Chat when I sign in</span></label>
+    </div>
+
+    <h3>About</h3>
+    <div class="about-app">
+      <img src="/logo.png" alt="" width="40" height="40">
+      <div>
+        <p class="app-line"><b>V-Chat</b> <span id="about-version"></span></p>
+        <p>Free 2 use. Brought to you by “Star Pom”.</p>
+        <p><a id="donate" class="donate hidden" target="_blank" rel="noopener noreferrer">Buy me a coffee ☕</a></p>
+      </div>
+    </div>
+    <details class="tech">
+      <summary>Technical details</summary>
+      <dl class="about" id="about"></dl>
+    </details>
+
     <div class="actions">
       <button type="button" class="btn" data-close>Cancel</button>
       <button type="submit" class="btn primary">Save</button>

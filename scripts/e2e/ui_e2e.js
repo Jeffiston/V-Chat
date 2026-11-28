@@ -93,9 +93,10 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await alice.waitForSelector('.msg.in .text >> text=book a table');
   console.log('alice: got reply');
 
-  // Read receipts: Bob has the chat open, so Alice's ticks turn blue.
-  await alice.waitForSelector('.msg.out .tick.read', { timeout: 10000 });
-  console.log('alice: read receipt (blue ticks)');
+  // Read receipts: Bob has the chat open and sees the message, so Alice's
+  // double tick turns into a ○.
+  await alice.waitForSelector('.msg.out .tick.read circle', { timeout: 10000 });
+  console.log('alice: read mark ○ shown');
 
   // Typing indicator.
   await bob.type('#input', 'typing…', { delay: 30 });
@@ -144,6 +145,7 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
 
   // Message info lists who read it.
   const thanks = alice.locator('.msg.out', { hasText: 'Perfect, thanks' });
+  await thanks.locator('.tick.read').waitFor(); // Bob has seen it
   await thanks.hover();
   await thanks.locator('[data-act=info]').click();
   await alice.waitForSelector('#dlg-msginfo[open] .pname >> text=Bob');
@@ -213,11 +215,63 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await alice.fill('#input', 'ping from Alice');
   await alice.press('#input', 'Enter');
   await bob.waitForFunction(() => window.__notes.some((n) => n.body === 'ping from Alice'));
-  const note = await bob.evaluate(() => { const n = window.__notes.find((x) => x.body === 'ping from Alice'); return { title: n.title, tag: n.tag }; });
+  const note = await bob.evaluate(() => { const n = window.__notes.find((x) => x.body === 'ping from Alice'); return { title: n.title, tag: n.tag, persistent: n.requireInteraction }; });
   console.log('bob: browser notification', JSON.stringify(note));
+  if (!note.persistent) throw new Error('notification is not persistent (requireInteraction)');
   await bob.evaluate(() => window.__notes.find((x) => x.body === 'ping from Alice').click());
   await bob.waitForSelector('#chat-name >> text=Alice');
   console.log('bob: clicking the notification opened the chat with Alice');
+  await alice.waitForFunction(() => {
+    const m = [...document.querySelectorAll('.msg.out')].find((x) => x.textContent.includes('ping from Alice'));
+    return m && m.querySelector('.tick.read');
+  }, null, { timeout: 10000 });
+
+  // Read only when seen: Bob is elsewhere while Alice sends a long burst.
+  await conv(bob, 'Project Phoenix').click();
+  const bobConvId = await conv(alice, 'Bob').getAttribute('data-id');
+  await alice.evaluate(async (c) => {
+    for (let i = 1; i <= 30; i++) {
+      await fetch(`/api/conversations/${encodeURIComponent(c)}/messages`, {
+        method: 'POST', headers: { 'X-VChat': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: `Status update #${i}` }),
+      });
+    }
+  }, bobConvId);
+  await alice.waitForSelector('.msg.out >> text=Status update #30');
+  await conv(bob, 'Alice').click();
+  await bob.waitForSelector('.unread-divider >> text=30 unread messages');
+  await bob.waitForTimeout(1500);
+  const lastStatus = async () => alice.locator('.msg.out', { hasText: 'Status update #30' }).locator('.tick').getAttribute('class');
+  const firstStatus = async () => alice.locator('.msg.out', { hasText: 'Status update #1' }).first().locator('.tick').getAttribute('class');
+  console.log('alice: after Bob opened the chat: #1 =', await firstStatus(), '| #30 =', await lastStatus());
+  if (!(await lastStatus()).includes('delivered')) throw new Error('unseen message reported as read');
+  console.log('bob: jump button badge =', await bob.textContent('#to-bottom-count'));
+  await bob.screenshot({ path: path.join(shots, '11-bob-unread-divider.png') });
+  await bob.click('#to-bottom');
+  await alice.waitForFunction(() => {
+    const m = [...document.querySelectorAll('.msg.out')].find((x) => x.textContent.includes('Status update #30'));
+    return m && m.querySelector('.tick.read');
+  }, null, { timeout: 10000 });
+  console.log('alice: #30 shows ○ after Bob scrolled down');
+
+  // Pin to top.
+  await conv(alice, 'Carol').hover();
+  await conv(alice, 'Carol').locator('.pin-btn').click();
+  await alice.waitForFunction(() => document.querySelector('#conv-list .conv .conv-title').textContent === 'Carol');
+  console.log('alice: Carol pinned to the top:', await alice.locator('#conv-list .conv').first().locator('.pin').count() === 1);
+
+  // Settings: gear button, sounds, persistent pop-ups, about.
+  await alice.click('#settings-btn');
+  await alice.waitForSelector('#dlg-settings[open]');
+  const sounds = await alice.locator('#set-sound option').allTextContents();
+  console.log('alice: sounds =', sounds.join(', '), '| persistent default =', await alice.isChecked('#set-persistent'));
+  await alice.selectOption('#set-sound', 'triple');
+  await alice.waitForTimeout(300);
+  await alice.screenshot({ path: path.join(shots, '12-alice-settings.png') });
+  await alice.click('#settings-form button[type=submit]');
+  const me = await alice.evaluate(() => fetch('/api/me').then((r) => r.json()));
+  if (me.sound !== 'triple') throw new Error('sound not saved');
+  console.log('alice: about text =', JSON.stringify(await alice.locator('.about-app p').nth(1).textContent()));
 
   // Dark mode + narrow (phone-width) layout.
   const dark = await open(browser, 'Bob', { colorScheme: 'dark' });

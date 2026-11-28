@@ -34,6 +34,7 @@ import (
 	"github.com/Jeffiston/V-Chat/internal/icon"
 	"github.com/Jeffiston/V-Chat/internal/identity"
 	"github.com/Jeffiston/V-Chat/internal/p2p"
+	"github.com/Jeffiston/V-Chat/internal/sound"
 	"github.com/Jeffiston/V-Chat/internal/store"
 	"github.com/Jeffiston/V-Chat/internal/tray"
 	"github.com/Jeffiston/V-Chat/web"
@@ -187,9 +188,15 @@ func run(o options) error {
 	}
 
 	allowed := discovery.LANPolicy(settings.AllowedNets)
+	var soundErr sync.Once
 	svc := core.New(core.Options{
 		Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id),
 		P2PPort: actualP2PPort, Autostart: auto, Logf: log.Printf,
+		PlaySound: func(name string) {
+			if err := sound.Play(name); err != nil {
+				soundErr.Do(func() { log.Printf("cannot play sounds: %v", err) })
+			}
+		},
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -265,7 +272,7 @@ func run(o options) error {
 		if auto != nil {
 			t.SyncAutostart(auto.Enabled())
 		}
-		svc.SetNotifier(t)
+		svc.SetNotifier(trayNotifier{t})
 		go syncTray(ctx, svc, t)
 		go func() { <-ctx.Done(); t.Quit() }()
 		if !o.background {
@@ -289,6 +296,12 @@ func run(o options) error {
 	waitTimeout(&wg, time.Second) // lets discovery send "bye"
 	return nil
 }
+
+// trayNotifier adapts the tray to core.Notifier.
+type trayNotifier struct{ t *tray.Tray }
+
+func (n trayNotifier) Notify(x core.Notification) { n.t.Notify(x.Title, x.Body, x.Conv, x.Persistent) }
+func (n trayNotifier) SetUnread(count int)        { n.t.SetUnread(count) }
 
 // syncTray keeps the tray's mute checkbox in sync with settings changed in the UI.
 func syncTray(ctx context.Context, svc *core.Service, t *tray.Tray) {

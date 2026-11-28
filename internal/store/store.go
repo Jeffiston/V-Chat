@@ -164,6 +164,10 @@ var migrations = []string{
 		msg_id TEXT NOT NULL, peer TEXT NOT NULL, ts INTEGER NOT NULL,
 		PRIMARY KEY(msg_id, peer)
 	);`,
+	// v2 -> v3: per-conversation preferences (pin to top).
+	`CREATE TABLE IF NOT EXISTS conv_prefs(
+		conv TEXT PRIMARY KEY, pinned_at INTEGER NOT NULL DEFAULT 0
+	);`,
 }
 
 func migrate(db *sql.DB) error {
@@ -411,10 +415,14 @@ func (s *Store) DecPending(id string) (int, error) {
 	return n, err
 }
 
-// MarkRead marks all messages of conv as read and returns the messages that
-// were unread (so read receipts can be sent to their senders).
-func (s *Store) MarkRead(conv string) ([]MsgRef, error) {
-	rows, err := s.db.Query(`SELECT id, sender FROM messages WHERE conv=? AND read=0`, conv)
+// MarkRead marks the messages of conv up to (and including) local time upTo
+// as read (upTo <= 0: all of them) and returns the messages that were unread,
+// so read receipts can be sent to their senders.
+func (s *Store) MarkRead(conv string, upTo int64) ([]MsgRef, error) {
+	if upTo <= 0 {
+		upTo = 1<<62 - 1
+	}
+	rows, err := s.db.Query(`SELECT id, sender FROM messages WHERE conv=? AND read=0 AND ts<=?`, conv, upTo)
 	if err != nil {
 		return nil, err
 	}
@@ -431,8 +439,35 @@ func (s *Store) MarkRead(conv string) ([]MsgRef, error) {
 	if len(out) == 0 {
 		return nil, rows.Err()
 	}
-	_, err = s.db.Exec(`UPDATE messages SET read=1 WHERE conv=? AND read=0`, conv)
+	_, err = s.db.Exec(`UPDATE messages SET read=1 WHERE conv=? AND read=0 AND ts<=?`, conv, upTo)
 	return out, err
+}
+
+// SetPinned pins a conversation to the top of the list (at > 0, the pin
+// time) or unpins it (at = 0).
+func (s *Store) SetPinned(conv string, at int64) error {
+	_, err := s.db.Exec(`INSERT INTO conv_prefs(conv, pinned_at) VALUES(?,?)
+		ON CONFLICT(conv) DO UPDATE SET pinned_at=excluded.pinned_at`, conv, at)
+	return err
+}
+
+// Pins returns the pin time of every pinned conversation.
+func (s *Store) Pins() (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT conv, pinned_at FROM conv_prefs WHERE pinned_at > 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var c string
+		var at int64
+		if err := rows.Scan(&c, &at); err != nil {
+			return nil, err
+		}
+		out[c] = at
+	}
+	return out, rows.Err()
 }
 
 // EditMessage replaces the text of a message if editedAt is newer than the

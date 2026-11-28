@@ -13,8 +13,14 @@ when a new message arrives.
 
 - **Zero setup discovery.** Everyone running V-Chat on the LAN shows up automatically
   (UDP multicast and broadcast), with online/offline presence.
-- **One-to-one chats** with ✓ (sent), ✓✓ (delivered) and blue ✓✓ (read) ticks, plus a
+- **One-to-one chats** with ✓ (sent), ✓✓ (delivered) and ○ (read) marks, plus a
   "typing…" indicator.
+  - A message counts as read only once the person has opened the chat and scrolled to
+    it. A pop-up notification alone does not count.
+  - Chats open at the first unread message, under an "N unread messages" line. A ↓
+    button shows how many unread messages are further down.
+- **Pin to top.** Hover a chat in the list (or use the pin in the chat header) to keep
+  it at the top.
 - **Reply, react, edit, delete.** Hover a message to quote it, react with an emoji, edit
   your text, delete it for everyone, or see who has read it. Press ↑ in an empty box to
   edit your last message.
@@ -26,17 +32,26 @@ when a new message arrives.
   and delivered as soon as they come back.
 - **Tray icon** with an unread badge, "Open V-Chat", "Mute notifications" and
   "Start with Windows". Pop-up notifications appear on Windows 10/11, Linux and macOS.
-  Clicking one opens that chat. Notifications are skipped for the chat you are already
-  looking at.
+  - Clicking a pop-up opens that chat.
+  - By default a pop-up **stays on screen until you open the chat**. On Windows it has
+    "Open chat" and "Dismiss" buttons. You can turn this off in Settings.
+  - Notifications are skipped for the chat you are already looking at.
+- **Sounds for a loud office.** Four short, high-pitched sounds (Ping, Double chirp,
+  Triple beep, Bright chime) or Off, chosen and previewed in Settings (⚙). V-Chat plays
+  them itself, so they work with the window closed.
 - **Web UI** with a chat list, search, unread counters, dark mode and a narrow-screen layout.
 - **Private by design.**
   - Messages travel directly between the two computers.
   - Every message is signed with the sender's Ed25519 key, so nobody can impersonate a colleague.
   - The UI listens on `127.0.0.1` only.
 
-| Replies, reactions, read ticks | Dark mode | Group info |
+| Replies, reactions, ○ read marks | Unread divider, pins | Settings |
 |---|---|---|
-| ![](docs/screenshots/dm-features.png) | ![](docs/screenshots/dark-mode.png) | ![](docs/screenshots/group-info.png) |
+| ![](docs/screenshots/dm-features.png) | ![](docs/screenshots/unread.png) | ![](docs/screenshots/settings.png) |
+
+| Dark mode | Group info |
+|---|---|
+| ![](docs/screenshots/dark-mode.png) | ![](docs/screenshots/group-info.png) |
 
 ## Installing
 
@@ -57,7 +72,7 @@ available) and the V-Chat icon appears in the tray. Closing the window keeps V-C
 running; click the tray icon to reopen it. Start V-Chat on a second computer on the
 same network and the two users see each other within a few seconds.
 
-Your display name defaults to your OS account name. Click your name at the top left to change it.
+Your display name defaults to your OS account name. Change it, and the other options, under ⚙ Settings.
 
 ## How it works
 
@@ -99,7 +114,8 @@ vchat [options]
 ```
 
 Settings live in `config.json` in the data directory. `staticPeers` and `allowedNets`
-there have the same effect as `--peer` and `--allow-net`.
+there have the same effect as `--peer` and `--allow-net`. `donateURL` sets the "Buy me a
+coffee" link in Settings → About. The link is hidden while it is empty.
 
 ## Troubleshooting
 
