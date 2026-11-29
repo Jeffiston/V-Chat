@@ -106,6 +106,11 @@ func run(o options) error {
 			return err
 		}
 	}
+	if !sound.Valid(cfg.Get().Sound) { // e.g. a built-in sound of V-Chat 0.3
+		if err := cfg.Update(func(s *config.Settings) { s.Sound = sound.Default }); err != nil {
+			return err
+		}
+	}
 	cfg.Override(func(s *config.Settings) {
 		if o.uiPort > 0 {
 			s.UIPort = o.uiPort

@@ -37,7 +37,7 @@ type Settings struct {
 	ReadReceipts  bool     `json:"readReceipts"`
 	// PersistentNotify keeps notifications on screen until the chat is opened.
 	PersistentNotify bool `json:"persistentNotify"`
-	// Sound played for new messages: ping, chirp, triple, chime or off.
+	// Sound played for new messages: long1, short1..short4 or off.
 	Sound string `json:"sound"`
 	// DonateURL is shown as "Buy me a coffee" in the About section (hidden if empty).
 	DonateURL string `json:"donateURL"`
@@ -98,7 +98,7 @@ func Load(dataDir string) (*Config, error) {
 		AppWindow:     true,
 
 		PersistentNotify: true,
-		Sound:            "chirp",
+		Sound:            "long1",
 	}
 	data, err := os.ReadFile(c.path)
 	switch {

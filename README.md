@@ -47,9 +47,11 @@ when a new message arrives.
   - By default a pop-up **stays on screen until you open the chat**. On Windows it has
     "Open chat" and "Dismiss" buttons. You can turn this off in Settings.
   - Notifications are skipped for the chat you are already looking at.
-- **Sounds for a loud office.** Four short, high-pitched sounds (Ping, Double chirp,
-  Triple beep, Bright chime) or Off, chosen and previewed in Settings (⚙). V-Chat plays
-  them itself, so they work with the window closed.
+- **Notification sounds:** Long 1 (default), Short 1–4, or Off, chosen and previewed in
+  Settings (⚙).
+  - The sounds are MP3s embedded in the program (`internal/sound/assets`), decoded in
+    pure Go.
+  - V-Chat plays them itself, so they work with the window closed.
 - **Web UI** with a chat list, search, unread counters, dark mode and a narrow-screen layout.
 - **Private by design.**
   - Messages travel directly between the two computers.

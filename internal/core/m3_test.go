@@ -57,7 +57,7 @@ func TestPinnedFirst(t *testing.T) {
 func TestSoundAndPersistentNotification(t *testing.T) {
 	a, b := newNode(t, "Alice"), newNode(t, "Bob")
 	mesh(a, b)
-	b.svc.cfg.Update(func(s *config.Settings) { s.Sound = "triple"; s.PersistentNotify = true })
+	b.svc.cfg.Update(func(s *config.Settings) { s.Sound = "short3"; s.PersistentNotify = true })
 	ch, cancel := b.svc.Bus.Subscribe()
 	defer cancel()
 	detach := b.svc.AttachUI()
@@ -71,7 +71,7 @@ func TestSoundAndPersistentNotification(t *testing.T) {
 	}
 	select {
 	case s := <-b.sounds:
-		if s != "triple" {
+		if s != "short3" {
 			t.Errorf("sound = %s", s)
 		}
 	case <-time.After(2 * time.Second):

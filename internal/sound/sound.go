@@ -1,20 +1,30 @@
-// Package sound generates V-Chat's notification sounds and plays them.
+// Package sound provides V-Chat's notification sounds and plays them.
 //
-// The sounds are short, high-pitched tones that cut through a noisy office.
-// They are synthesized in code (16-bit mono WAV), so there are no binary
-// assets, and played by the agent itself so they also work while the chat
-// window is closed.
+// The sounds are MP3 files embedded in the binary. They are decoded (pure
+// Go) into WAV once, on first use, and played by the agent itself, so they
+// also work while the chat window is closed.
 package sound
 
 import (
 	"bytes"
+	"embed"
 	"encoding/binary"
-	"math"
+	"fmt"
+	"io"
 	"sync"
+	"time"
+
+	"github.com/hajimehoshi/go-mp3"
 )
 
+//go:embed assets/*.mp3
+var assets embed.FS
+
 // Names lists the available sounds, in the order shown in settings.
-var Names = []string{"ping", "chirp", "triple", "chime"}
+var Names = []string{"long1", "short1", "short2", "short3", "short4"}
+
+// Default is the sound used unless the user picks another one.
+const Default = "long1"
 
 // Off disables sounds.
 const Off = "off"
@@ -32,90 +42,86 @@ func Valid(name string) bool {
 	return false
 }
 
-const rate = 44100
-
-// note is a tone of freq Hz starting at start seconds, lasting dur seconds.
-type note struct {
-	freq, start, dur float64
-}
-
-var recipes = map[string][]note{
-	// A single bright ping.
-	"ping": {{2637, 0, 0.30}},
-	// Two rising chirps.
-	"chirp": {{2093, 0, 0.11}, {2794, 0.13, 0.16}},
-	// Three short, sharp beeps.
-	"triple": {{3136, 0, 0.07}, {3136, 0.11, 0.07}, {3136, 0.22, 0.09}},
-	// A quick rising arpeggio.
-	"chime": {{1760, 0, 0.16}, {2349, 0.09, 0.16}, {3136, 0.18, 0.28}},
+type decoded struct {
+	wav    []byte
+	length time.Duration
+	err    error
 }
 
 var (
 	cacheMu sync.Mutex
-	cache   = map[string][]byte{}
+	cache   = map[string]*decoded{}
 )
 
-// WAV returns the sound as a WAV file, or nil for an unknown name. The
-// returned slice is shared and must not be modified.
-func WAV(name string) []byte {
+func load(name string) *decoded {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
-	if b, ok := cache[name]; ok {
-		return b
+	if d, ok := cache[name]; ok {
+		return d
 	}
-	notes, ok := recipes[name]
-	if !ok {
-		return nil
+	d := &decoded{}
+	if !Valid(name) || name == Off {
+		d.err = fmt.Errorf("unknown sound %q", name)
+	} else {
+		d.wav, d.length, d.err = decodeMP3(name)
 	}
-	b := synth(notes)
-	cache[name] = b
-	return b
+	cache[name] = d
+	return d
 }
 
-func synth(notes []note) []byte {
-	var end float64
-	for _, n := range notes {
-		end = math.Max(end, n.start+n.dur)
+// decodeMP3 turns an embedded MP3 into a 16-bit stereo PCM WAV file.
+func decodeMP3(name string) ([]byte, time.Duration, error) {
+	data, err := assets.ReadFile("assets/" + name + ".mp3")
+	if err != nil {
+		return nil, 0, err
 	}
-	samples := make([]float64, int((end+0.02)*rate))
-	for _, n := range notes {
-		first := int(n.start * rate)
-		count := int(n.dur * rate)
-		for i := 0; i < count && first+i < len(samples); i++ {
-			t := float64(i) / rate
-			// 4 ms attack, exponential decay; a little 2nd harmonic for brightness.
-			env := math.Min(1, t/0.004) * math.Exp(-t*6/n.dur)
-			v := math.Sin(2*math.Pi*n.freq*t) + 0.25*math.Sin(4*math.Pi*n.freq*t)
-			samples[first+i] += 0.55 * env * v
-		}
+	dec, err := mp3.NewDecoder(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, fmt.Errorf("decode %s: %w", name, err)
 	}
-	var pcm bytes.Buffer
-	for _, s := range samples {
-		s = math.Max(-1, math.Min(1, s))
-		_ = binary.Write(&pcm, binary.LittleEndian, int16(s*32767))
+	pcm, err := io.ReadAll(dec)
+	if err != nil {
+		return nil, 0, fmt.Errorf("decode %s: %w", name, err)
 	}
+	rate := dec.SampleRate()
+	const channels, bytesPerSample = 2, 2 // go-mp3 always yields 16-bit stereo
 	var w bytes.Buffer
 	le := binary.LittleEndian
 	w.WriteString("RIFF")
-	_ = binary.Write(&w, le, uint32(36+pcm.Len()))
+	_ = binary.Write(&w, le, uint32(36+len(pcm)))
 	w.WriteString("WAVEfmt ")
 	_ = binary.Write(&w, le, struct {
 		Size                      uint32
 		Format, Channels          uint16
 		SampleRate, ByteRate      uint32
 		BlockAlign, BitsPerSample uint16
-	}{16, 1, 1, rate, rate * 2, 2, 16})
+	}{16, 1, channels, uint32(rate), uint32(rate * channels * bytesPerSample), channels * bytesPerSample, 16})
 	w.WriteString("data")
-	_ = binary.Write(&w, le, uint32(pcm.Len()))
-	w.Write(pcm.Bytes())
-	return w.Bytes()
+	_ = binary.Write(&w, le, uint32(len(pcm)))
+	w.Write(pcm)
+	length := time.Duration(len(pcm)) * time.Second / time.Duration(rate*channels*bytesPerSample)
+	return w.Bytes(), length, nil
 }
 
-// Play plays a sound without blocking. Unknown names and Off are ignored.
+// WAV returns the sound as a WAV file, or nil for an unknown name. The
+// returned slice is shared and must not be modified.
+func WAV(name string) []byte {
+	return load(name).wav
+}
+
+// Length returns how long a sound plays (0 for Off or unknown names).
+func Length(name string) time.Duration {
+	return load(name).length
+}
+
+// Play plays a sound without blocking. Off is ignored.
 func Play(name string) error {
-	b := WAV(name)
-	if b == nil {
+	if name == Off {
 		return nil
 	}
-	return play(name, b)
+	d := load(name)
+	if d.err != nil {
+		return d.err
+	}
+	return play(name, d.wav)
 }

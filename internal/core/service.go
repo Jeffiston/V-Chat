@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.3.2-dev"
+var Version = "0.3.3-dev"
 
 // Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {
@@ -338,7 +338,7 @@ func (s *Service) notify(title, body, conv string) {
 	s.mu.Lock()
 	viaUI := s.uiConns > 0 && s.ui.webNotify
 	notifier := s.notifier
-	playSound := s.playSound != nil && c.Sound != sound.Off && c.Sound != "" && time.Since(s.soundAt) > 2*time.Second
+	playSound := s.playSound != nil && c.Sound != sound.Off && c.Sound != "" && time.Since(s.soundAt) > soundGap(c.Sound)
 	if playSound {
 		s.soundAt = time.Now()
 	}
@@ -351,6 +351,12 @@ func (s *Service) notify(title, body, conv string) {
 		return
 	}
 	go notifier.Notify(n)
+}
+
+// soundGap is the minimum time between two notification sounds: at least
+// 2 s, and never before the previous sound has finished.
+func soundGap(name string) time.Duration {
+	return max(2*time.Second, sound.Length(name))
 }
 
 // PreviewSound plays a notification sound (from the settings dialog).

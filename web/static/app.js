@@ -51,7 +51,7 @@ const ICON = {
   personAdd: 'M15 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6Zm9 4c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4Z',
   leave: 'M10.1 15.6 11.5 17l5-5-5-5-1.4 1.4 2.6 2.6H3v2h9.7l-2.6 2.6ZM19 3H5a2 2 0 0 0-2 2v4h2V5h14v14H5v-4H3v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Z',
 };
-const SOUND_LABELS = { ping: 'Ping', chirp: 'Double chirp', triple: 'Triple beep', chime: 'Bright chime', off: 'Off' };
+const SOUND_LABELS = { long1: 'Long 1', short1: 'Short 1', short2: 'Short 2', short3: 'Short 3', short4: 'Short 4', off: 'Off' };
 const QUICK_EMOJI = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const PAGE = 60;
 const TYPING_SHOW_MS = 6000;

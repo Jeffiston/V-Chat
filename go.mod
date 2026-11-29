@@ -6,6 +6,7 @@ require (
 	fyne.io/systray v1.12.2
 	git.sr.ht/~jackmordaunt/go-toast v1.1.2
 	github.com/gen2brain/beeep v0.12.0
+	github.com/hajimehoshi/go-mp3 v0.3.4
 	golang.org/x/net v0.50.0
 	golang.org/x/sys v0.41.0
 	modernc.org/sqlite v1.46.1

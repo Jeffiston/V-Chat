@@ -311,12 +311,12 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await alice.waitForSelector('#dlg-settings[open]');
   const sounds = await alice.locator('#set-sound option').allTextContents();
   console.log('alice: sounds =', sounds.join(', '), '| persistent default =', await alice.isChecked('#set-persistent'));
-  await alice.selectOption('#set-sound', 'triple');
+  await alice.selectOption('#set-sound', 'short3');
   await alice.waitForTimeout(300);
   await alice.screenshot({ path: path.join(shots, '12-alice-settings.png') });
   await alice.click('#settings-form button[type=submit]');
   const me = await alice.evaluate(() => fetch('/api/me').then((r) => r.json()));
-  if (me.sound !== 'triple') throw new Error('sound not saved');
+  if (me.sound !== 'short3') throw new Error('sound not saved');
   console.log('alice: about text =', JSON.stringify(await alice.locator('.about-app p').nth(1).textContent()));
 
   // Dark mode + narrow (phone-width) layout.

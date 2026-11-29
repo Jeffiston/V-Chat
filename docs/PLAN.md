@@ -291,6 +291,13 @@ Still open from M3:
   progress is cancelled, and the typed text stays in the box so it can be sent as a
   new message.
 
+### M3.3 — Custom sounds (done)
+- [x] The synthesized tones are replaced by the owner's MP3s: Long 1 (the default) and
+  Short 1–4. They are embedded with `go:embed`, decoded once to 16-bit PCM WAV with
+  `hajimehoshi/go-mp3` (pure Go, because Windows `PlaySound` only plays WAV) and cached.
+- [x] A sound never restarts before it has finished (gap = max(2 s, length)).
+- [x] Saved settings naming an old built-in sound switch to the default (Long 1).
+
 ### M4 — Hardening
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
 - [ ] Encrypt the local database at rest (optional)
