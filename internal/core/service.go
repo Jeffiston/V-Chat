@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.3.3-dev"
+var Version = "0.3.4-dev"
 
 // Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {
@@ -57,6 +57,8 @@ type Options struct {
 	Autostart Autostarter // nil if starting at sign-in is not available
 	// EditWindow overrides DefaultEditWindow (tests).
 	EditWindow time.Duration
+	// NotifyCooldown overrides DefaultNotifyCooldown (tests).
+	NotifyCooldown time.Duration
 	// PlaySound plays a notification sound (nil: no sounds).
 	PlaySound     func(name string)
 	OnlineTimeout time.Duration
@@ -74,6 +76,7 @@ type Service struct {
 	autostart  Autostarter
 	playSound  func(string)
 	editWindow time.Duration
+	cooldown   time.Duration // per-chat quiet time between notifications
 	timeout    time.Duration
 	logf       func(string, ...any)
 
@@ -91,6 +94,17 @@ type Service struct {
 	lastTS   int64
 	typingAt map[string]time.Time // conv -> last typing notice we sent
 	soundAt  time.Time            // last notification sound
+	bursts   map[string]*burst    // per chat: notification cooldown state
+}
+
+// burst tracks notifications of one chat: after a pop-up (and sound), the
+// chat stays quiet for the cooldown; messages arriving meanwhile are summed
+// up in one more notification when it ends, if they are still unread.
+type burst struct {
+	last    time.Time      // last notification shown for this chat
+	pending int            // messages held back since then
+	latest  *store.Message // newest held-back message
+	timer   *time.Timer
 }
 
 type uiState struct {
@@ -126,6 +140,9 @@ func New(o Options) *Service {
 	if o.EditWindow <= 0 {
 		o.EditWindow = DefaultEditWindow
 	}
+	if o.NotifyCooldown <= 0 {
+		o.NotifyCooldown = DefaultNotifyCooldown
+	}
 	return &Service{
 		cfg:        o.Config,
 		id:         o.Identity,
@@ -136,6 +153,8 @@ func New(o Options) *Service {
 		autostart:  o.Autostart,
 		playSound:  o.PlaySound,
 		editWindow: o.EditWindow,
+		cooldown:   o.NotifyCooldown,
+		bursts:     map[string]*burst{},
 		timeout:    o.OnlineTimeout,
 		logf:       o.Logf,
 		Bus:        NewBus(),
@@ -328,17 +347,23 @@ type Notification struct {
 	Persistent bool   `json:"persistent"`
 }
 
-// notify shows a notification and plays the notification sound. When a
-// chat window is open and allowed to show browser notifications, the window
-// shows it (clicking it focuses the window on the right chat); otherwise the
-// tray shows a native one. A notification never marks anything as read.
+// DefaultNotifyCooldown is the quiet time per chat after a notification:
+// messages arriving meanwhile produce one more notification when it ends.
+const DefaultNotifyCooldown = 10 * time.Second
+
+// notify shows a notification and plays the notification sound, unless the
+// user is in the chat window (visible and focused): then it stays silent.
+// When a chat window is open and allowed to show browser notifications, the
+// window shows the pop-up (clicking it focuses the right chat); otherwise
+// the tray shows a native one. A notification never marks anything as read.
 func (s *Service) notify(title, body, conv string) {
 	c := s.cfg.Get()
 	n := Notification{Title: title, Body: body, Conv: conv, Persistent: c.PersistentNotify}
 	s.mu.Lock()
 	viaUI := s.uiConns > 0 && s.ui.webNotify
 	notifier := s.notifier
-	playSound := s.playSound != nil && c.Sound != sound.Off && c.Sound != "" && time.Since(s.soundAt) > soundGap(c.Sound)
+	playSound := s.playSound != nil && c.Sound != sound.Off && c.Sound != "" &&
+		!s.uiFocusedLocked() && time.Since(s.soundAt) > soundGap(c.Sound)
 	if playSound {
 		s.soundAt = time.Now()
 	}
@@ -351,6 +376,12 @@ func (s *Service) notify(title, body, conv string) {
 		return
 	}
 	go notifier.Notify(n)
+}
+
+// uiFocusedLocked reports whether the user is in the chat window (visible
+// and focused). Caller holds s.mu.
+func (s *Service) uiFocusedLocked() bool {
+	return s.uiConns > 0 && s.ui.visible && time.Since(s.ui.at) < 45*time.Second
 }
 
 // soundGap is the minimum time between two notification sounds: at least
@@ -837,6 +868,7 @@ func (s *Service) SetPinned(conv string, pinned bool) error {
 // message the user has actually seen; 0 = everything) and sends read
 // receipts for those messages.
 func (s *Service) MarkRead(conv string, upTo int64) error {
+	s.resetBurst(conv) // the next message after reading alerts at once
 	refs, err := s.st.MarkRead(conv, upTo)
 	if err != nil {
 		return err

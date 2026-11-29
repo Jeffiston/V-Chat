@@ -55,55 +55,129 @@ func TestPinnedFirst(t *testing.T) {
 }
 
 func TestSoundAndPersistentNotification(t *testing.T) {
-	a, b := newNode(t, "Alice"), newNode(t, "Bob")
+	a := newNode(t, "Alice")
+	b := newNodeOpts(t, "Bob", Options{NotifyCooldown: 50 * time.Millisecond})
 	mesh(a, b)
 	b.svc.cfg.Update(func(s *config.Settings) { s.Sound = "short3"; s.PersistentNotify = true })
 	ch, cancel := b.svc.Bus.Subscribe()
 	defer cancel()
 	detach := b.svc.AttachUI()
 	defer detach()
-	b.svc.SetUIState(false, "", true)
+	b.svc.SetUIState(false, "", true) // window open but in the background
 
 	a.svc.SendText(DMConv(b.id.ID), "beep", "")
 	n := waitEvent(t, ch, "notify").Data.(Notification)
-	if !n.Persistent {
-		t.Error("notification not persistent")
+	if !n.Persistent || n.Body != "beep" {
+		t.Errorf("notification = %+v", n)
 	}
-	select {
-	case s := <-b.sounds:
-		if s != "short3" {
-			t.Errorf("sound = %s", s)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("no sound")
-	}
-	// Rate limited: a second message right away plays no second sound.
-	a.svc.SendText(DMConv(b.id.ID), "beep again", "")
-	waitEvent(t, ch, "notify")
-	select {
-	case s := <-b.sounds:
-		t.Fatalf("second sound %s within 2s", s)
-	case <-time.After(300 * time.Millisecond):
-	}
+	expectSound(t, b, "short3")
 	// The notification did not mark anything as read.
-	if n, _ := b.st.UnreadTotal(); n != 2 {
+	if n, _ := b.st.UnreadTotal(); n != 1 {
 		t.Fatalf("unread = %d", n)
 	}
 
 	b.svc.cfg.Update(func(s *config.Settings) { s.Sound = "off"; s.PersistentNotify = false })
-	time.Sleep(2100 * time.Millisecond)
+	time.Sleep(2100 * time.Millisecond) // past the sound gap
 	a.svc.SendText(DMConv(b.id.ID), "quiet", "")
 	if n := waitEvent(t, ch, "notify").Data.(Notification); n.Persistent {
 		t.Error("persistent after switching it off")
 	}
-	select {
-	case s := <-b.sounds:
-		t.Fatalf("sound %s while off", s)
-	case <-time.After(300 * time.Millisecond):
-	}
+	expectNoSound(t, b)
 	if err := b.svc.PreviewSound("nope"); err == nil {
 		t.Error("unknown sound accepted")
 	}
+}
+
+func expectSound(t *testing.T, n *node, name string) {
+	t.Helper()
+	select {
+	case s := <-n.sounds:
+		if s != name {
+			t.Errorf("sound = %s, want %s", s, name)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no sound")
+	}
+}
+
+func expectNoSound(t *testing.T, n *node) {
+	t.Helper()
+	select {
+	case s := <-n.sounds:
+		t.Fatalf("unexpected sound %s", s)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func expectNoNotify(t *testing.T, ch <-chan Event, d time.Duration) {
+	t.Helper()
+	timeout := time.After(d)
+	for {
+		select {
+		case e := <-ch:
+			if e.Type == "notify" {
+				t.Fatalf("unexpected notification %+v", e.Data)
+			}
+		case <-timeout:
+			return
+		}
+	}
+}
+
+// A burst of quick messages notifies (and sounds) once, then once more
+// with a summary when the cooldown ends, unless they were read meanwhile.
+func TestNotificationBurst(t *testing.T) {
+	a := newNode(t, "Alice")
+	b := newNodeOpts(t, "Bob", Options{NotifyCooldown: 2100 * time.Millisecond}) // longer than the 2 s sound gap
+	mesh(a, b)
+	b.svc.cfg.Update(func(s *config.Settings) { s.Sound = "short3" })
+	ch, cancel := b.svc.Bus.Subscribe()
+	defer cancel()
+	detach := b.svc.AttachUI()
+	defer detach()
+	b.svc.SetUIState(false, "", true)
+	conv := DMConv(b.id.ID)
+
+	a.svc.SendText(conv, "one", "")
+	if n := waitEvent(t, ch, "notify").Data.(Notification); n.Body != "one" {
+		t.Fatalf("first = %+v", n)
+	}
+	expectSound(t, b, "short3")
+	a.svc.SendText(conv, "two", "")
+	a.svc.SendText(conv, "three", "")
+	expectNoNotify(t, ch, time.Second) // held back during the cooldown
+	n := waitEvent(t, ch, "notify").Data.(Notification)
+	if n.Body != "2 new messages · three" {
+		t.Fatalf("summary = %q", n.Body)
+	}
+	expectSound(t, b, "short3")
+
+	// Messages read during the cooldown produce no reminder.
+	a.svc.SendText(conv, "four", "")
+	eventually(t, "four arrives", func() bool { return len(b.texts(DMConv(a.id.ID))) == 4 })
+	b.svc.MarkRead(DMConv(a.id.ID), 0)
+	expectNoNotify(t, ch, 2500*time.Millisecond)
+	// Reading reset the cooldown: the next message alerts at once.
+	a.svc.SendText(conv, "five", "")
+	if n := waitEvent(t, ch, "notify").Data.(Notification); n.Body != "five" {
+		t.Fatalf("after reading = %+v", n)
+	}
+}
+
+// While the user is in the chat window (visible and focused), pop-ups for
+// other chats still appear but no sound plays.
+func TestNoSoundWhileInWindow(t *testing.T) {
+	a, b, c := newNode(t, "Alice"), newNode(t, "Bob"), newNode(t, "Carol")
+	mesh(a, b, c)
+	ch, cancel := b.svc.Bus.Subscribe()
+	defer cancel()
+	detach := b.svc.AttachUI()
+	defer detach()
+	b.svc.SetUIState(true, DMConv(c.id.ID), true) // Bob is reading his chat with Carol
+
+	a.svc.SendText(DMConv(b.id.ID), "hello from Alice", "")
+	waitEvent(t, ch, "notify")
+	expectNoSound(t, b)
 }
 
 func TestDeleteInactiveConversation(t *testing.T) {

@@ -6,24 +6,30 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"fyne.io/systray"
 
 	"github.com/Jeffiston/V-Chat/internal/icon"
 )
 
+// blinkInterval is how often the tray icon alternates between its normal
+// and colour-inverted look while there are unread messages.
+const blinkInterval = 600 * time.Millisecond
+
 var (
 	iconNormal    []byte
 	iconUnread    []byte
+	iconBlink     []byte // unread icon with inverted colours
 	muteItem      *systray.MenuItem
 	autostartItem *systray.MenuItem
 )
 
 func init() {
 	if runtime.GOOS == "windows" {
-		iconNormal, iconUnread = icon.ICO(false), icon.ICO(true)
+		iconNormal, iconUnread, iconBlink = icon.ICO(false), icon.ICO(true), icon.ICOInverted(true)
 	} else {
-		iconNormal, iconUnread = icon.PNG(64, false), icon.PNG(64, true)
+		iconNormal, iconUnread, iconBlink = icon.PNG(64, false), icon.PNG(64, true), icon.PNGInverted(64, true)
 	}
 }
 
@@ -52,7 +58,15 @@ func (t *Tray) Run() {
 }
 
 // Quit removes the tray icon and makes Run return.
-func (t *Tray) Quit() { systray.Quit() }
+func (t *Tray) Quit() {
+	t.mu.Lock()
+	if t.blinkStop != nil {
+		close(t.blinkStop)
+		t.blinkStop = nil
+	}
+	t.mu.Unlock()
+	systray.Quit()
+}
 
 func (t *Tray) onReady() {
 	systray.SetIcon(iconNormal)
@@ -118,13 +132,46 @@ func (t *Tray) onReady() {
 	}()
 }
 
+// applyUnread blinks the icon (normal / inverted colours) while there are
+// unread messages, and shows the plain icon otherwise.
 func (t *Tray) applyUnread(n int) {
+	systray.SetTooltip(tooltip(n))
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if n > 0 {
-		systray.SetIcon(iconUnread)
+		if t.blinkStop == nil {
+			t.blinkStop = make(chan struct{})
+			go blink(t.blinkStop)
+		}
+		return
+	}
+	if t.blinkStop != nil {
+		close(t.blinkStop) // blink restores the normal icon
+		t.blinkStop = nil
 	} else {
 		systray.SetIcon(iconNormal)
 	}
-	systray.SetTooltip(tooltip(n))
+}
+
+func blink(stop <-chan struct{}) {
+	tick := time.NewTicker(blinkInterval)
+	defer tick.Stop()
+	inverted := false
+	systray.SetIcon(iconUnread)
+	for {
+		select {
+		case <-stop:
+			systray.SetIcon(iconNormal)
+			return
+		case <-tick.C:
+			inverted = !inverted
+			if inverted {
+				systray.SetIcon(iconBlink)
+			} else {
+				systray.SetIcon(iconUnread)
+			}
+		}
+	}
 }
 
 func (t *Tray) applyAutostart(on bool) {

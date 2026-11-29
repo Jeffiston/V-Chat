@@ -42,7 +42,8 @@ when a new message arrives.
 - **Offline delivery.** Messages to someone who is offline are queued on your machine
   and delivered as soon as they come back.
 - **Tray icon** with an unread badge, "Open V-Chat", "Mute notifications" and
-  "Start with Windows". Pop-up notifications appear on Windows 10/11, Linux and macOS.
+  "Start with Windows". While there are unread messages, the icon blinks between
+  its normal and colour-inverted look. Pop-up notifications appear on Windows 10/11, Linux and macOS.
   - Clicking a pop-up opens that chat.
   - By default a pop-up **stays on screen until you open the chat**. On Windows it has
     "Open chat" and "Dismiss" buttons. You can turn this off in Settings.
@@ -52,6 +53,12 @@ when a new message arrives.
   - The sounds are MP3s embedded in the program (`internal/sound/assets`), decoded in
     pure Go.
   - V-Chat plays them itself, so they work with the window closed.
+  - A sound plays when the V-Chat window is closed, minimized or in the background.
+    While you are in the window reading, pop-ups for other chats stay silent.
+  - A chat that sends a burst of quick messages alerts once, then stays quiet for
+    10 s.
+  - If new messages arrived during those 10 s and are still unread, one more pop-up
+    and sound follow ("3 new messages · …"). Reading the chat resets the 10 s.
 - **Web UI** with a chat list, search, unread counters, dark mode and a narrow-screen layout.
 - **Private by design.**
   - Messages travel directly between the two computers.

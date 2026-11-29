@@ -51,3 +51,21 @@ func TestICOHeader(t *testing.T) {
 		t.Fatalf("bad entry: size=%d off=%d len=%d", size, off, len(ico))
 	}
 }
+
+func TestInverted(t *testing.T) {
+	norm, _ := png.Decode(bytes.NewReader(PNG(64, true)))
+	inv, _ := png.Decode(bytes.NewReader(PNGInverted(64, true)))
+	// A bubble pixel below the "V": blue normally, amber when inverted.
+	r, g, b, _ := norm.At(32, 51).RGBA()
+	ri, gi, bi, _ := inv.At(32, 51).RGBA()
+	if !(b>>8 > 200 && r>>8 < 80) || !(ri>>8 > 200 && bi>>8 < 40) || gi>>8+g>>8 < 200 {
+		t.Errorf("bubble: normal=(%d,%d,%d) inverted=(%d,%d,%d)", r>>8, g>>8, b>>8, ri>>8, gi>>8, bi>>8)
+	}
+	// The red badge is the same in both.
+	if norm.At(51, 13) != inv.At(51, 13) {
+		t.Error("badge changed colour")
+	}
+	if len(ICOInverted(true)) != len(ICO(true)) {
+		t.Error("ICO sizes differ")
+	}
+}

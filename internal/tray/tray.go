@@ -35,6 +35,8 @@ type Tray struct {
 	quit      chan struct{}
 
 	notifyMu sync.Mutex // serializes native notification calls
+
+	blinkStop chan struct{} // closes to stop blinking; guarded by mu
 }
 
 // New creates a tray (call Run to show it).

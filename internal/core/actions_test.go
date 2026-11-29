@@ -172,7 +172,7 @@ func TestReactions(t *testing.T) {
 }
 
 func TestTypingAndNotifyRouting(t *testing.T) {
-	a, b := newNode(t, "Alice"), newNode(t, "Bob")
+	a, b := newNode(t, "Alice"), newNodeOpts(t, "Bob", Options{NotifyCooldown: time.Millisecond})
 	mesh(a, b)
 	ch, cancel := b.svc.Bus.Subscribe()
 	defer cancel()

@@ -298,6 +298,19 @@ Still open from M3:
 - [x] A sound never restarts before it has finished (gap = max(2 s, length)).
 - [x] Saved settings naming an old built-in sound switch to the default (Long 1).
 
+### M3.4 — Quieter alerts, blinking tray (done)
+- [x] **Sound only when the user is away from the window.** No sound while the chat
+  window is visible and focused; pop-ups for other chats still appear, silently.
+- [x] **Per-chat cooldown** (`DefaultNotifyCooldown` = 10 s):
+  - the first message of a chat notifies at once;
+  - later ones within the cooldown are held back;
+  - when the cooldown ends, one summary pop-up and sound ("N new messages · preview")
+    follow, but only if those messages are still unread and the chat isn't open;
+  - reading the chat resets the cooldown.
+- [x] A sound never restarts before the previous one has finished (at least 2 s apart).
+- [x] **Tray icon blinks** every 600 ms between the unread icon and a colour-inverted
+  version while there are unread messages, and stops when everything has been read.
+
 ### M4 — Hardening
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
 - [ ] Encrypt the local database at rest (optional)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Jeffiston/V-Chat/internal/identity"
@@ -336,11 +337,76 @@ func (s *Service) receiveMessage(from p2p.Sender, w *wireMsg) error {
 	return nil
 }
 
+// notifyMessage shows a pop-up (and plays a sound) for a new message,
+// rate-limited per chat: during a burst of messages the chat notifies once,
+// then once more when the cooldown ends if new messages are still unread.
 func (s *Service) notifyMessage(m *store.Message) {
-	c := s.cfg.Get()
-	if !c.Notifications || s.uiWatching(m.Conv) {
+	if !s.cfg.Get().Notifications || s.uiWatching(m.Conv) {
+		s.resetBurst(m.Conv)
 		return
 	}
+	now := time.Now()
+	s.mu.Lock()
+	b := s.bursts[m.Conv]
+	if b == nil {
+		b = &burst{}
+		s.bursts[m.Conv] = b
+	}
+	if now.Sub(b.last) >= s.cooldown {
+		b.last, b.pending, b.latest = now, 0, nil
+		s.mu.Unlock()
+		s.showMessageNotification(m, 1)
+		return
+	}
+	b.pending++
+	b.latest = m
+	if b.timer == nil {
+		conv := m.Conv
+		b.timer = time.AfterFunc(b.last.Add(s.cooldown).Sub(now), func() { s.flushBurst(conv) })
+	}
+	s.mu.Unlock()
+}
+
+// flushBurst runs when a chat's cooldown ends with messages held back.
+func (s *Service) flushBurst(conv string) {
+	s.mu.Lock()
+	b := s.bursts[conv]
+	if b == nil || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	b.timer = nil
+	count, latest := b.pending, b.latest
+	b.pending, b.latest = 0, nil
+	if count == 0 || latest == nil {
+		s.mu.Unlock()
+		return
+	}
+	b.last = time.Now() // the reminder starts a new cooldown
+	s.mu.Unlock()
+	cur, err := s.st.Message(latest.ID)
+	if err != nil || cur == nil || cur.Read || !s.cfg.Get().Notifications || s.uiWatching(conv) {
+		return // already read (or being read) meanwhile
+	}
+	s.showMessageNotification(cur, count)
+}
+
+// resetBurst forgets a chat's cooldown (the user read or is reading it).
+func (s *Service) resetBurst(conv string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b := s.bursts[conv]; b != nil {
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		delete(s.bursts, conv)
+	}
+}
+
+// showMessageNotification shows the pop-up for m; count > 1 summarizes
+// several new messages of the chat.
+func (s *Service) showMessageNotification(m *store.Message, count int) {
+	c := s.cfg.Get()
 	title := s.nameOf(m.From, false)
 	if kind, gid, _ := parseConv(m.Conv); kind == "group" {
 		if g, _ := s.st.Group(gid); g != nil {
@@ -348,8 +414,15 @@ func (s *Service) notifyMessage(m *store.Message) {
 		}
 	}
 	body := "New message"
+	if count > 1 {
+		body = fmt.Sprintf("%d new messages", count)
+	}
 	if c.NotifyPreview {
-		body = Preview(m)
+		if count > 1 {
+			body += " · " + Preview(m)
+		} else {
+			body = Preview(m)
+		}
 	}
 	s.notify(title, body, m.Conv)
 }

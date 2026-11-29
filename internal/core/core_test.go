@@ -72,7 +72,7 @@ func newNodeOpts(t *testing.T, name string, o Options) *node {
 	}
 	sounds := make(chan string, 100)
 	svc := New(Options{Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id), Logf: logf,
-		PlaySound: func(name string) { sounds <- name }, EditWindow: o.EditWindow})
+		PlaySound: func(name string) { sounds <- name }, EditWindow: o.EditWindow, NotifyCooldown: o.NotifyCooldown})
 	srv := httptest.NewServer(p2p.NewServer(id, svc, discovery.LANPolicy(nil), 1<<30, logf))
 	u, _ := url.Parse(srv.URL)
 	port, _ := strconv.Atoi(u.Port())

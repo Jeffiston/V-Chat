@@ -20,7 +20,14 @@ var (
 const samples = 4 // supersampling per axis for anti-aliasing
 
 // Draw renders the icon at size×size pixels.
-func Draw(size int, badge bool) *image.NRGBA {
+func Draw(size int, badge bool) *image.NRGBA { return draw(size, badge, false) }
+
+// DrawInverted renders the icon with inverted colours (an amber bubble with
+// a black "V"); the red unread badge keeps its colour. The tray alternates
+// it with the normal icon to blink while there are unread messages.
+func DrawInverted(size int, badge bool) *image.NRGBA { return draw(size, badge, true) }
+
+func draw(size int, badge, invert bool) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
@@ -29,7 +36,7 @@ func Draw(size int, badge bool) *image.NRGBA {
 				for sx := 0; sx < samples; sx++ {
 					px := (float64(x) + (float64(sx)+0.5)/samples) / float64(size)
 					py := (float64(y) + (float64(sy)+0.5)/samples) / float64(size)
-					if c, ok := shade(px, py, badge); ok {
+					if c, ok := shade(px, py, badge, invert); ok {
 						r += float64(c.R)
 						g += float64(c.G)
 						b += float64(c.B)
@@ -50,7 +57,7 @@ func Draw(size int, badge bool) *image.NRGBA {
 }
 
 // shade returns the color at normalized point (x, y), or false if transparent.
-func shade(x, y float64, badge bool) (color.NRGBA, bool) {
+func shade(x, y float64, badge, invert bool) (color.NRGBA, bool) {
 	if badge {
 		if dist(x, y, 0.80, 0.20) < 0.19 {
 			return badgeColor, true
@@ -66,9 +73,16 @@ func shade(x, y float64, badge bool) (color.NRGBA, bool) {
 	// "V" glyph: two thick strokes meeting at the bottom.
 	const w = 0.075
 	if segDist(x, y, 0.33, 0.28, 0.5, 0.64) < w || segDist(x, y, 0.67, 0.28, 0.5, 0.64) < w {
-		return glyphColor, true
+		return inverted(glyphColor, invert), true
 	}
-	return bubbleColor, true
+	return inverted(bubbleColor, invert), true
+}
+
+func inverted(c color.NRGBA, on bool) color.NRGBA {
+	if !on {
+		return c
+	}
+	return color.NRGBA{R: 255 - c.R, G: 255 - c.G, B: 255 - c.B, A: c.A}
 }
 
 func dist(x, y, cx, cy float64) float64 { return math.Hypot(x-cx, y-cy) }
@@ -89,18 +103,30 @@ func inTriangle(px, py, ax, ay, bx, by, cx, cy float64) bool {
 }
 
 // PNG returns the icon encoded as PNG.
-func PNG(size int, badge bool) []byte {
+func PNG(size int, badge bool) []byte { return encodePNG(Draw(size, badge)) }
+
+// PNGInverted returns the colour-inverted icon encoded as PNG.
+func PNGInverted(size int, badge bool) []byte { return encodePNG(DrawInverted(size, badge)) }
+
+func encodePNG(img image.Image) []byte {
 	var buf bytes.Buffer
-	_ = png.Encode(&buf, Draw(size, badge))
+	_ = png.Encode(&buf, img)
 	return buf.Bytes()
 }
 
 // ICO returns a Windows .ico with 16, 24, 32, 48 and 64 px images (32-bit BMP).
-func ICO(badge bool) []byte {
+func ICO(badge bool) []byte { return encodeICO(func(s int) *image.NRGBA { return Draw(s, badge) }) }
+
+// ICOInverted returns the colour-inverted icon as a Windows .ico.
+func ICOInverted(badge bool) []byte {
+	return encodeICO(func(s int) *image.NRGBA { return DrawInverted(s, badge) })
+}
+
+func encodeICO(render func(size int) *image.NRGBA) []byte {
 	sizes := []int{16, 24, 32, 48, 64}
 	var images [][]byte
 	for _, s := range sizes {
-		images = append(images, dib(Draw(s, badge)))
+		images = append(images, dib(render(s)))
 	}
 	var buf bytes.Buffer
 	le := binary.LittleEndian
