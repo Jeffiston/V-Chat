@@ -249,9 +249,13 @@ function renderStatus() {
     : 'No one else is online yet. Others appear automatically when they start V-Chat on the same network.';
 }
 
+// The title ends with an invisible marker (U+2060) so the agent can find
+// this window and bring it to the front instead of opening another one.
+const TITLE_MARK = '\u2060';
+
 function setUnread(total) {
   state.unread = total;
-  document.title = total ? `(${total}) V-Chat` : 'V-Chat';
+  document.title = (total ? `(${total}) ` : '') + 'V-Chat' + TITLE_MARK;
   $('#favicon').href = total ? '/favicon-unread.png' : '/favicon.png';
 }
 
@@ -1051,6 +1055,10 @@ function handleEvent(ev) {
       break;
     case 'notify':
       showNotification(ev.data);
+      break;
+    case 'show': // tray icon or notification clicked while this window is open
+      window.focus();
+      if (ev.data?.conv && convById(ev.data.conv)) openConv(ev.data.conv);
       break;
     case 'peer':
     case 'group':

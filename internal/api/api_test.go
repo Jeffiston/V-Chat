@@ -15,6 +15,8 @@ import (
 	"github.com/Jeffiston/V-Chat/internal/store"
 )
 
+var shown = make(chan string, 4)
+
 func newServer(t *testing.T) (*Server, http.Handler) {
 	t.Helper()
 	dir := t.TempDir()
@@ -30,7 +32,7 @@ func newServer(t *testing.T) (*Server, http.Handler) {
 	t.Cleanup(func() { st.Close() })
 	blobs, _ := core.NewBlobStore(filepath.Join(dir, "blobs"))
 	svc := core.New(core.Options{Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id)})
-	s := New(Options{Service: svc, Token: "secret-token", Port: 47800,
+	s := New(Options{Service: svc, Token: "secret-token", Port: 47800, Show: func(c string) { shown <- c },
 		Static: fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}}})
 	return s, s.Handler()
 }
@@ -100,5 +102,26 @@ func TestStaticHeaders(t *testing.T) {
 	}
 	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") {
 		t.Errorf("csp = %q", csp)
+	}
+}
+
+func TestShow(t *testing.T) {
+	_, h := newServer(t)
+	auth := map[string]string{"X-Vchat-Token": "secret-token", "X-Vchat": "1"}
+	if rec := do(h, "POST", "/api/show", nil, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated show: %d", rec.Code)
+	}
+	if rec := do(h, "POST", "/api/show", auth, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("show: %d", rec.Code)
+	}
+	if c := <-shown; c != "" {
+		t.Fatalf("conv = %q", c)
+	}
+	conv := "dm:0123456789abcdef0123456789abcdef"
+	if rec := do(h, "POST", "/api/show", auth, `{"conv":"`+conv+`"}`); rec.Code != http.StatusNoContent || <-shown != conv {
+		t.Fatalf("show conv: %d", rec.Code)
+	}
+	if rec := do(h, "POST", "/api/show", auth, `{"conv":"javascript:alert(1)"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad conv: %d", rec.Code)
 	}
 }

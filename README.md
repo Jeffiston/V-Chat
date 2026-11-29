@@ -89,7 +89,11 @@ Other PCs **do not need Go**. Pick one of these:
 
 On start, the chat window opens in your browser (an Edge or Chrome "app window" if
 available) and the V-Chat icon appears in the tray. Closing the window keeps V-Chat
-running; click the tray icon to reopen it. Start V-Chat on a second computer on the
+running; click the tray icon to reopen it.
+
+There is only ever **one chat window**. Clicking the tray icon, clicking a pop-up or
+starting V-Chat again brings the open window to the front (restoring it if minimized)
+instead of opening another one. Start V-Chat on a second computer on the
 same network and the two users see each other within a few seconds.
 
 Your display name defaults to your OS account name. Change it, and the other options, under ⚙ Settings.

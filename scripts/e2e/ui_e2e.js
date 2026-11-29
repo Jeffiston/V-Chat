@@ -338,6 +338,22 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await alice.waitForSelector('.conv-title >> text=Bob Builder', { timeout: 10000 });
   console.log('alice: sees renamed Bob');
 
+  // One window only: the title carries the marker the agent looks for...
+  const title = await alice.title();
+  if (!title.endsWith('V-Chat\u2060')) throw new Error(`title without marker: ${JSON.stringify(title)}`);
+  // ...a "show" request switches the open window instead of opening another...
+  const groupId = await conv(bob, 'Project Phoenix').getAttribute('data-id');
+  await bob.evaluate((c) => fetch('/api/show', { method: 'POST', headers: { 'X-VChat': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conv: c }) }), groupId);
+  await bob.waitForSelector('#chat-name >> text=Project Phoenix');
+  console.log('bob: "show" request switched the open window to the group');
+  // ...and starting V-Chat again asks the running copy to show its window.
+  const { execFileSync } = require('child_process');
+  const out = execFileSync(path.join(SP, 'vchat'), ['--data', path.join(SP, 'Bob'), '--no-tray'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const second = fs.readFileSync(path.join(SP, 'Bob', 'vchat.log'), 'utf8').trim().split('\n').pop();
+  console.log('second start:', second.replace(/^\S+ \S+ /, ''));
+  if (!second.includes('asked it to show its window')) throw new Error('second start did not reuse the window');
+
   console.log('JS errors:', errors.length ? errors : 'none');
   await browser.close();
 })().catch((e) => { console.error('FAILED:', e); console.log('JS errors:', errors); process.exit(1); });

@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.3.4-dev"
+var Version = "0.3.5-dev"
 
 // Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {
@@ -336,6 +336,19 @@ func (s *Service) AttachUI() (detach func()) {
 			s.mu.Unlock()
 		})
 	}
+}
+
+// UIAttached reports whether a chat window is connected.
+func (s *Service) UIAttached() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.uiConns > 0
+}
+
+// ShowInUI asks the open chat window(s) to come to the front and, if conv
+// is set, to open that chat.
+func (s *Service) ShowInUI(conv string) {
+	s.Bus.Publish(Event{Type: "show", Data: map[string]string{"conv": conv}})
 }
 
 // Notification describes a new-message pop-up. Conv is the chat to open

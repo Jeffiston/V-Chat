@@ -37,6 +37,7 @@ import (
 	"github.com/Jeffiston/V-Chat/internal/sound"
 	"github.com/Jeffiston/V-Chat/internal/store"
 	"github.com/Jeffiston/V-Chat/internal/tray"
+	"github.com/Jeffiston/V-Chat/internal/winfocus"
 	"github.com/Jeffiston/V-Chat/web"
 )
 
@@ -158,6 +159,17 @@ func run(o options) error {
 			log.Printf("V-Chat is already running")
 			return nil
 		}
+		// Bring the open window to the front (we may do that: the user just
+		// started us), or let the running instance decide (it knows whether
+		// a window is connected); open a window only as a last resort.
+		if winfocus.Show() {
+			log.Printf("V-Chat is already running; showed its window")
+			return nil
+		}
+		if err := requestShow(port, settings.UIToken); err == nil {
+			log.Printf("V-Chat is already running; asked it to show its window")
+			return nil
+		}
 		log.Printf("V-Chat is already running; opening its window")
 		return openBrowser(authURL(port, settings.UIToken), settings.AppWindow)
 	}
@@ -230,17 +242,16 @@ func run(o options) error {
 	}
 	go serve(p2pSrv, p2pLn, "p2p")
 
+	url := authURL(actualUIPort, settings.UIToken)
+	show := windowShower(svc, url, func() bool { return cfg.Get().AppWindow })
+
 	useTray := !o.noTray && tray.Supported()
-	uiSrv := api.New(api.Options{Service: svc, Token: settings.UIToken, Port: actualUIPort, Static: web.Static(), Tray: useTray, Logf: log.Printf})
+	uiSrv := api.New(api.Options{Service: svc, Token: settings.UIToken, Port: actualUIPort, Static: web.Static(),
+		Tray: useTray, Show: show, Logf: log.Printf})
 	httpUI := &http.Server{Handler: uiSrv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go serve(httpUI, uiLn, "ui")
 
-	url := uiSrv.AuthURL()
-	open := func() {
-		if err := openBrowser(url, cfg.Get().AppWindow); err != nil {
-			log.Printf("could not open browser: %v (open %s manually)", err, url)
-		}
-	}
+	open := func() { show("") }
 	log.Printf("V-Chat %s started as %q (id %s)", core.Version, settings.Name, id.ID)
 	log.Printf("chat window: %s", url)
 	log.Printf("LAN: p2p tcp/%d, discovery udp/%d, addresses %v", actualP2PPort, settings.DiscoveryPort, discovery.LocalIPv4s())
@@ -249,13 +260,9 @@ func run(o options) error {
 		iconPath := filepath.Join(dataDir, "icon.png")
 		_ = os.WriteFile(iconPath, icon.PNG(128, false), 0o600)
 		topts := tray.Options{
-			OnOpen: open,
-			OnOpenConv: func(conv string) {
-				if err := openBrowser(url+"&c="+neturl.QueryEscape(conv), cfg.Get().AppWindow); err != nil {
-					log.Printf("could not open browser: %v", err)
-				}
-			},
-			OnQuit: stop,
+			OnOpen:     open,
+			OnOpenConv: show,
+			OnQuit:     stop,
 			SetMuted: func(muted bool) {
 				on := !muted
 				if _, err := svc.UpdateSettings(core.SettingsUpdate{Notifications: &on}); err != nil {
@@ -299,6 +306,56 @@ func run(o options) error {
 	_ = httpUI.Shutdown(shutdownCtx)
 	_ = p2pSrv.Shutdown(shutdownCtx)
 	waitTimeout(&wg, time.Second) // lets discovery send "bye"
+	return nil
+}
+
+// windowShower returns the function that shows the chat window, optionally
+// on a chat. It never opens a second window: an open window is brought to
+// the foreground (or asked to focus itself), and while a newly opened
+// window is still loading, further clicks are ignored.
+func windowShower(svc *core.Service, url string, appWindow func() bool) func(conv string) {
+	var mu sync.Mutex
+	var openedAt time.Time
+	return func(conv string) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case winfocus.Show():
+			svc.ShowInUI(conv) // switch to the chat, if one was given
+		case svc.UIAttached():
+			// Open, but not a window we can raise (e.g. a background tab):
+			// ask the page to focus itself rather than open another one.
+			svc.ShowInUI(conv)
+		case time.Since(openedAt) < 8*time.Second:
+			// A window we just opened is still starting.
+		default:
+			target := url
+			if conv != "" {
+				target += "&c=" + neturl.QueryEscape(conv)
+			}
+			if err := openBrowser(target, appWindow()); err != nil {
+				log.Printf("could not open browser: %v (open %s manually)", err, url)
+				return
+			}
+			openedAt = time.Now()
+		}
+	}
+}
+
+// requestShow asks the running instance (on port) to show its window.
+func requestShow(port int, token string) error {
+	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/show", port), nil)
+	req.Header.Set("X-Vchat-Token", token)
+	req.Header.Set("X-Vchat", "1")
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("show: %s", resp.Status)
+	}
 	return nil
 }
 

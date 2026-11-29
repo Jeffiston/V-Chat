@@ -311,6 +311,21 @@ Still open from M3:
 - [x] **Tray icon blinks** every 600 ms between the unread icon and a colour-inverted
   version while there are unread messages, and stops when everything has been read.
 
+### M3.5 — One chat window (done)
+- [x] The tray icon, notification clicks and a second `vchat` start bring the open window
+  to the foreground instead of opening another one.
+- [x] **Windows** (`internal/winfocus`): `EnumWindows` finds a visible Chromium or
+  Firefox window whose title contains "V-Chat" plus an invisible U+2060 marker, which
+  the web UI appends to its title. The marker keeps an Explorer folder or editor
+  called "V-Chat" from matching. The window is restored if minimized, then raised with
+  `SetForegroundWindow`, falling back to `SwitchToThisWindow`.
+- [x] If a window is connected but cannot be raised (another OS, a background tab), it
+  gets a `show` event and focuses itself or switches chat. No new window is opened.
+- [x] A window opened less than 8 s ago that is still loading absorbs repeated clicks.
+- [x] A second start first tries to raise the window itself (it has foreground rights),
+  then asks the running instance (`POST /api/show`), and opens a window only as a last
+  resort.
+
 ### M4 — Hardening
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
 - [ ] Encrypt the local database at rest (optional)

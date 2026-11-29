@@ -36,6 +36,7 @@ type Server struct {
 	logf   func(string, ...any)
 
 	favicon, faviconUnread, logo []byte
+	show                         func(conv string)
 }
 
 // Options configures the UI server.
@@ -45,7 +46,10 @@ type Options struct {
 	Port    int
 	Static  fs.FS // web assets (index.html, app.js, style.css)
 	Tray    bool  // whether a tray icon handles notifications
-	Logf    func(string, ...any)
+	// Show brings the chat window to the front (opening one if needed);
+	// called when V-Chat is started a second time.
+	Show func(conv string)
+	Logf func(string, ...any)
 }
 
 // New creates the UI server.
@@ -53,16 +57,14 @@ func New(o Options) *Server {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	return &Server{svc: o.Service, token: o.Token, port: o.Port, static: o.Static, tray: o.Tray, logf: o.Logf,
+	if o.Show == nil {
+		o.Show = func(string) {}
+	}
+	return &Server{svc: o.Service, token: o.Token, port: o.Port, static: o.Static, tray: o.Tray, logf: o.Logf, show: o.Show,
 		favicon: icon.PNG(32, false), faviconUnread: icon.PNG(32, true), logo: icon.PNG(128, false)}
 }
 
 func (s *Server) cookieName() string { return "vchat_" + strconv.Itoa(s.port) }
-
-// AuthURL is the URL that logs the browser in.
-func (s *Server) AuthURL() string {
-	return fmt.Sprintf("http://127.0.0.1:%d/auth?t=%s", s.port, s.token)
-}
 
 // Handler returns the HTTP handler.
 func (s *Server) Handler() http.Handler {
@@ -94,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PATCH /api/groups/{id}", s.patchGroup)
 	api.HandleFunc("POST /api/groups/{id}/leave", s.leaveGroup)
 	api.HandleFunc("POST /api/ui-state", s.postUIState)
+	api.HandleFunc("POST /api/show", s.postShow)
 	api.HandleFunc("GET /api/files/{hash}", s.getFile)
 	api.HandleFunc("GET /api/events", s.events)
 	mux.Handle("/api/", s.requireAuth(api))
@@ -433,6 +436,22 @@ func (s *Server) leaveGroup(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// postShow is called by a second V-Chat start: bring the window to the front.
+func (s *Server) postShow(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Conv string `json:"conv"`
+	}
+	if r.ContentLength != 0 && !readJSON(w, r, &body) {
+		return
+	}
+	if body.Conv != "" && !convRE.MatchString(body.Conv) {
+		writeErr(w, http.StatusBadRequest, "invalid conversation")
+		return
+	}
+	go s.show(body.Conv)
 	w.WriteHeader(http.StatusNoContent)
 }
 
