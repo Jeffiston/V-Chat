@@ -1,3 +1,12 @@
+/* Flag emoji: Windows has no flag glyphs, so they come from "Twemoji
+   Country Flags" (Twemoji art by Twitter, CC-BY 4.0), used only for flags. */
+@font-face {
+  font-family: "Twemoji Country Flags";
+  src: url("/fonts/TwemojiCountryFlags.woff2") format("woff2");
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F;
+  font-display: swap;
+}
+
 :root {
   --bg: #eef1f6;
   --panel: #ffffff;
@@ -19,7 +28,9 @@
   --tick: #2563eb;
   --shadow: 0 1px 1px rgba(15, 23, 42, 0.08);
   --radius: 12px;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --emoji-font: "Twemoji Country Flags", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji";
+  font-family: "Twemoji Country Flags", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif,
+    "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji";
   font-size: 15px;
   color: var(--text);
   background: var(--bg);
@@ -363,14 +374,41 @@ audio.media { width: 280px; margin: 2px 0 4px; }
   background: var(--panel-2);
   border-top: 1px solid var(--border);
 }
+/* The message box: the emoji button sits inside it, next to the text. */
+.input-box {
+  display: flex;
+  align-items: flex-end;
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+/* The focus ring is drawn outside the box, so nothing inside can cover it. */
+.input-box:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 25%, transparent); }
+.emoji-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 38px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  flex: none;
+}
+.emoji-btn:hover, .emoji-btn[aria-expanded="true"] { color: var(--primary); }
+.emoji-btn svg { width: 22px; height: 22px; }
 .composer textarea {
   flex: 1;
   min-width: 0;
   max-height: 160px;
-  padding: 9px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel);
+  padding: 9px 12px 9px 4px;
+  border: 0;
+  background: none;
   outline: none;
   resize: none;
   line-height: 1.35;
@@ -379,8 +417,6 @@ audio.media { width: 280px; margin: 2px 0 4px; }
   scrollbar-width: thin;
 }
 .composer textarea.scroll { overflow-y: auto; }
-/* The focus ring is drawn outside the box, so nothing inside can cover it. */
-.composer textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 25%, transparent); }
 .send {
   display: grid;
   place-items: center;
@@ -665,6 +701,7 @@ label.person:hover { background: var(--hover); }
 .about-app p { margin: 0 0 4px; }
 .about-app .app-line span { color: var(--muted); font-size: 12.5px; }
 .donate { color: var(--primary); font-weight: 600; text-decoration: none; }
+.about-app .credits { margin-top: 6px; font-size: 11.5px; color: var(--muted); }
 .donate:hover { text-decoration: underline; }
 .tech { margin-top: 10px; font-size: 13px; color: var(--muted); }
 .update-status { margin: 2px 0 6px 27px; font-size: 12.5px; color: var(--muted); }
@@ -715,6 +752,102 @@ label.person:hover { background: var(--hover); }
 }
 .ctx-emojis button:hover, .ctx-emojis button:focus-visible { background: var(--hover); outline: none; }
 .ctx-emojis button.mine { background: var(--active); }
+
+/* ---------- emoji picker ---------- */
+.emoji-picker {
+  position: absolute;
+  left: 12px;
+  bottom: 62px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: min(380px, calc(100% - 24px));
+  height: min(400px, calc(100% - 140px));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+}
+.ep-tabs { display: flex; justify-content: space-between; padding: 4px 6px 0; border-bottom: 1px solid var(--border); }
+.ep-tabs button {
+  flex: 1;
+  padding: 6px 0 7px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  font-family: var(--emoji-font);
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+  filter: grayscale(0.8);
+  opacity: 0.7;
+}
+.ep-tabs button:hover { filter: none; opacity: 1; }
+.ep-tabs button.active { border-bottom-color: var(--primary); filter: none; opacity: 1; }
+.ep-search {
+  margin: 8px 10px 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+.ep-search:focus { border-color: var(--primary); }
+.ep-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px; }
+.ep-body h4 { margin: 10px 4px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.ep-body h5 { margin: 6px 4px 2px; font-size: 11px; font-weight: 500; color: var(--muted); opacity: 0.85; }
+.ep-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); }
+.ep-grid button {
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font-family: var(--emoji-font);
+  font-size: 25px;
+  line-height: 38px;
+  cursor: pointer;
+}
+.ep-grid button:hover, .ep-grid button:focus-visible { background: var(--hover); outline: none; }
+.ep-empty { padding: 24px; color: var(--muted); text-align: center; font-size: 14px; }
+.ep-note { padding: 4px 6px 0; font-size: 11px; color: var(--muted); }
+.react-picker .more, .ctx-emojis .more { font-family: inherit; font-size: 20px; color: var(--muted); }
+/* Emoji suggested for the word being typed. */
+.emoji-suggest {
+  position: absolute;
+  left: 58px;
+  bottom: 60px;
+  z-index: 29;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 120px);
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--panel);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+}
+.emoji-suggest .es-word { padding: 0 6px 0 4px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.emoji-suggest button {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  font-family: var(--emoji-font);
+  font-size: 21px;
+  cursor: pointer;
+}
+.emoji-suggest button:hover, .emoji-suggest button:first-of-type { background: var(--hover); }
+.emoji-suggest .es-hint { padding: 0 4px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+/* Messages made only of 1-3 emoji are shown large, like in WhatsApp. */
+.text.jumbo { font-size: 36px; line-height: 1.15; }
 
 /* ---------- narrow screens ---------- */
 @media (max-width: 760px) {

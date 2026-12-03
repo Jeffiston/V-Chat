@@ -39,6 +39,8 @@ type Settings struct {
 	PersistentNotify bool `json:"persistentNotify"`
 	// Sound played for new messages: long1, short1..short4 or off.
 	Sound string `json:"sound"`
+	// EmojiSuggest offers emoji for the word being typed ("kiss" -> 😘).
+	EmojiSuggest bool `json:"emojiSuggest"`
 	// AutoUpdate installs newer signed versions found on the network.
 	AutoUpdate bool `json:"autoUpdate"`
 	// DonateURL is shown as "Buy me a coffee" in the About section (hidden if empty).
@@ -101,6 +103,7 @@ func Load(dataDir string) (*Config, error) {
 
 		PersistentNotify: true,
 		AutoUpdate:       true,
+		EmojiSuggest:     true,
 		Sound:            "long1",
 	}
 	data, err := os.ReadFile(c.path)

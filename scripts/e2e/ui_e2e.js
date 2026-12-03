@@ -281,6 +281,61 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await alice.waitForFunction(() => document.querySelector('#conv-list .conv .conv-title').textContent === 'Carol');
   console.log('alice: Carol pinned to the top:', await alice.locator('#conv-list .conv').first().locator('.pin').count() === 1);
 
+  // Emoji picker inside the message box.
+  await alice.click('#emoji-btn');
+  await alice.waitForSelector('#emoji-picker:not(.hidden) .ep-grid button');
+  const tabs = await alice.locator('#ep-tabs button').evaluateAll((bs) => bs.map((b) => b.title));
+  const count = await alice.locator('#ep-body .ep-grid button').count();
+  console.log(`alice: emoji picker: ${count} emoji, tabs = ${tabs.join(' | ')}`);
+  await alice.screenshot({ path: path.join(shots, '15-alice-emoji-picker.png') });
+  await alice.fill('#ep-search', 'rocket');
+  await alice.locator('#ep-body [data-emoji]').first().click();
+  await alice.fill('#ep-search', 'flag: Ukraine');
+  const flag = await alice.locator('#ep-body [data-emoji]').count();
+  console.log('alice: flag search results =', flag);
+  if (!flag) throw new Error('flag search found nothing');
+  await alice.fill('#ep-search', 'flag');
+  await alice.screenshot({ path: path.join(shots, '16-alice-emoji-flags.png') });
+  const firstResults = async (q) => {
+    await alice.fill('#ep-search', q);
+    return (await alice.locator('#ep-body [data-emoji]').evaluateAll((bs) => bs.slice(0, 12).map((b) => b.dataset.emoji))).join('');
+  };
+  const smile = await firstResults('smile');
+  const kiss = await firstResults('kiss');
+  console.log(`alice: search "smile" -> ${smile} | "kiss" -> ${kiss}`);
+  if (!smile.includes('\u{1F600}') || !kiss.includes('\u{1F618}') || !kiss.includes('\u{1F48B}')) throw new Error('keyword search misses');
+  await alice.fill('#ep-search', '');
+  const groups = await alice.locator('#ep-body h5').count();
+  console.log('alice: picker sub-groups =', groups);
+  if (groups < 50) throw new Error('sub-groups missing');
+  await alice.keyboard.press('Escape');
+  const typed = await alice.inputValue('#input');
+  if (typed !== '\u{1F680}') throw new Error(`inserted ${JSON.stringify(typed)}`);
+  await alice.press('#input', 'Enter');
+  await bob.waitForSelector('.msg.in .text.jumbo >> text=\u{1F680}');
+  console.log('bob: sees the emoji-only message large');
+  // Suggestions while typing: "kiss" offers emoji, Tab replaces the word.
+  await alice.type('#input', 'Sending you a kiss', { delay: 15 });
+  await alice.waitForSelector('#emoji-suggest:not(.hidden) button');
+  const offered = (await alice.locator('#emoji-suggest button').evaluateAll((bs) => bs.map((b) => b.textContent))).join(' ');
+  console.log('alice: typing "kiss" suggests', offered);
+  await alice.screenshot({ path: path.join(shots, '17-alice-emoji-suggest.png') });
+  await alice.keyboard.press('Tab');
+  const replaced = await alice.inputValue('#input');
+  if (replaced.includes('kiss') || !replaced.startsWith('Sending you a ')) throw new Error(`Tab gave ${JSON.stringify(replaced)}`);
+  console.log('alice: Tab turned it into', JSON.stringify(replaced));
+  await alice.press('#input', 'Enter');
+  // React with any emoji through "+".
+  const target = alice.locator('.msg.in', { hasText: 'book a table' });
+  await target.hover();
+  await target.locator('[data-act=react]').click();
+  await alice.locator('#react-picker .more').click();
+  await alice.waitForSelector('#emoji-picker:not(.hidden) .ep-grid button');
+  await alice.fill('#ep-search', 'partying');
+  await alice.locator('#ep-body [data-emoji]').first().click();
+  await bob.waitForSelector('.msg.out .chip >> text=\u{1F973}');
+  console.log('bob: sees the 🥳 reaction picked from the full emoji list');
+
   // Right-click menus: on a message...
   const bobLine = alice.locator('.msg.in', { hasText: 'book a table' });
   await bobLine.click({ button: 'right' });

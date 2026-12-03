@@ -51,7 +51,7 @@ func fmtDuration(d time.Duration) string {
 }
 
 const (
-	maxEmojiLen    = 32
+	maxEmojiLen    = 64 // bytes; the longest standard emoji is 28
 	typingInterval = 3 * time.Second
 	maxReadIDs     = 500
 )

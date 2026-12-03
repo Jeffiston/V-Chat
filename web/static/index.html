@@ -77,11 +77,22 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5Z"/></svg>
         </button>
         <input type="file" id="file-input" multiple hidden>
-        <textarea id="input" rows="1" placeholder="Type a message" aria-label="Message"></textarea>
+        <div class="input-box" id="input-box">
+          <button type="button" class="emoji-btn" id="emoji-btn" title="Emoji" aria-label="Emoji" aria-haspopup="dialog" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm-3.5-9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5a5.5 5.5 0 0 0 5.1-3.5H6.9a5.5 5.5 0 0 0 5.1 3.5Z"/></svg>
+          </button>
+          <textarea id="input" rows="1" placeholder="Type a message" aria-label="Message"></textarea>
+        </div>
         <button type="submit" class="send" id="send" title="Send (Enter)" aria-label="Send">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12.6 2-12.6 2z"/></svg>
         </button>
       </form>
+      <div class="emoji-suggest hidden" id="emoji-suggest" role="listbox" aria-label="Emoji suggestions"></div>
+      <div class="emoji-picker hidden" id="emoji-picker" role="dialog" aria-label="Emoji">
+        <div class="ep-tabs" id="ep-tabs" role="tablist"></div>
+        <input class="ep-search" id="ep-search" type="search" placeholder="Search emoji" aria-label="Search emoji" autocomplete="off">
+        <div class="ep-body" id="ep-body"></div>
+      </div>
       <div class="drop hidden" id="drop"><div>Drop files to send</div></div>
     </section>
   </main>
@@ -145,6 +156,9 @@
     </div>
     <div class="browser-notify" id="browser-notify"></div>
 
+    <h3>Typing</h3>
+    <label class="check"><input type="checkbox" id="set-emoji-suggest"> Suggest emoji for the word I type (e.g. “kiss” → 😘), Tab to insert</label>
+
     <h3>Privacy</h3>
     <label class="check"><input type="checkbox" id="set-receipts"> Send read receipts (○ when you have seen a message)</label>
 
@@ -162,6 +176,7 @@
         <p class="app-line"><b>V-Chat</b> <span id="about-version"></span></p>
         <p>Free 2 use. Brought to you by “Star Pom”.</p>
         <p><a id="donate" class="donate hidden" target="_blank" rel="noopener noreferrer">Buy me a coffee ☕</a></p>
+        <p class="credits">Emoji list and keywords: Unicode &amp; CLDR. Flag emoji: Twemoji by Twitter, CC-BY 4.0.</p>
       </div>
     </div>
     <details class="tech">

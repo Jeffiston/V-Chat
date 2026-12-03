@@ -21,6 +21,14 @@ when a new message arrives.
     button shows how many unread messages are further down.
 - **Pin to top.** Hover a chat in the list (or use the pin in the chat header) to keep
   it at the top.
+- **Emoji.** The ☺ button inside the message box opens the complete emoji set:
+  - WhatsApp's categories with sub-groups (Smiling, Love, Hands, Animals…) and a Recent row;
+  - search by keyword, so "smile", "kiss" or "pizza" all work;
+  - emoji your PC cannot draw are hidden.
+
+  While you type, a word like "kiss" offers matching emoji: click one, or press **Tab**
+  for the first, to replace the word (Settings → Typing). Reactions offer the quick six
+  plus **+** for any emoji, and messages made of only 1–3 emoji show large.
 - **Right-click menus** (Shift + right-click opens the browser's normal menu instead):
   - on a **message**: quick reactions, Reply, Copy text (or the selected part), Copy
     link, Download, Edit, Info, Delete for everyone;
@@ -197,6 +205,14 @@ vchat [options]
 Settings live in `config.json` in the data directory. `staticPeers` and `allowedNets`
 there have the same effect as `--peer` and `--allow-net`. `donateURL` sets the "Buy me a
 coffee" link in Settings → About. The link is hidden while it is empty.
+
+## Credits
+
+- **Emoji list, groups and search keywords:** Unicode emoji data and CLDR annotations
+  (Unicode License v3), generated into `web/static/emoji-data.js` by `scripts/gen-emoji.py`.
+- **Flag emoji** (Windows has no flag glyphs): the "Twemoji Country Flags" font from the
+  `country-flag-emoji-polyfill` package (MIT). Its art is Twemoji by Twitter, CC-BY 4.0.
+- **Other emoji** are drawn by the computer's own emoji font (Segoe UI Emoji on Windows).
 
 ## Troubleshooting
 

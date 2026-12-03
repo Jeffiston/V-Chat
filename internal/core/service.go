@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.4.0-dev"
+var Version = "0.4.1-dev"
 
 // Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {
@@ -457,6 +457,7 @@ type Me struct {
 	PersistentNotify bool     `json:"persistentNotify"`
 	Sound            string   `json:"sound"`
 	Sounds           []string `json:"sounds"`
+	EmojiSuggest     bool     `json:"emojiSuggest"`
 	DonateURL        string   `json:"donateURL"`
 	// Update is the network updater's status (enabled, version, state...).
 	Update any `json:"update,omitempty"`
@@ -476,6 +477,7 @@ func (s *Service) Me() Me {
 		ReadReceipts: c.ReadReceipts, MaxFileMB: c.MaxFileMB, InactiveDays: InactiveDays,
 		EditWindowMin:    int(s.editWindow / time.Minute),
 		PersistentNotify: c.PersistentNotify, Sound: c.Sound, Sounds: sound.Names, DonateURL: DonateURL,
+		EmojiSuggest: c.EmojiSuggest,
 	}
 	if c.DonateURL != "" {
 		me.DonateURL = c.DonateURL
@@ -507,6 +509,7 @@ type SettingsUpdate struct {
 	PersistentNotify *bool   `json:"persistentNotify"`
 	Sound            *string `json:"sound"`
 	AutoUpdate       *bool   `json:"autoUpdate"`
+	EmojiSuggest     *bool   `json:"emojiSuggest"`
 }
 
 // UpdateSettings applies a settings change.
@@ -544,6 +547,9 @@ func (s *Service) UpdateSettings(u SettingsUpdate) (Me, error) {
 		}
 		if u.AutoUpdate != nil {
 			c.AutoUpdate = *u.AutoUpdate
+		}
+		if u.EmojiSuggest != nil {
+			c.EmojiSuggest = *u.EmojiSuggest
 		}
 	})
 	if err != nil {

@@ -388,6 +388,8 @@ async function togglePin(c) {
 async function openConv(id) {
   if (state.active !== id) {
     cancelCompose();
+    closeEmojiPicker();
+    hideSuggest();
     state.unreadMarker = null;
   }
   state.active = id;
@@ -424,6 +426,8 @@ async function openConv(id) {
 
 function closeConv() {
   cancelCompose();
+  closeEmojiPicker();
+  hideSuggest();
   state.active = null;
   store('vchat.active', null);
   $('#app').classList.remove('show-chat');
@@ -614,8 +618,17 @@ function fileNode(f) {
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/gi;
 
+// Messages of only 1-3 emoji are shown large.
+const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|[#*0-9]\uFE0F?\u20E3)/u;
+function isJumbo(text) {
+  const t = text.trim();
+  if (!t || t.length > 40 || typeof Intl.Segmenter !== 'function') return false;
+  const parts = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(t)].map((p) => p.segment).filter((p) => p.trim());
+  return parts.length <= 3 && parts.every((p) => EMOJI_ONLY.test(p));
+}
+
 function textNode(text) {
-  const el = h('div', { class: 'text' });
+  const el = h('div', { class: 'text' + (isJumbo(text) ? ' jumbo' : '') });
   let last = 0;
   for (const m of text.matchAll(URL_RE)) {
     el.append(text.slice(last, m.index));
@@ -826,7 +839,10 @@ function openReactPicker(m, anchor) {
   picker.replaceChildren(...QUICK_EMOJI.map((e) => h('button', {
     type: 'button', class: e === mine ? 'mine' : null, text: e, title: e === mine ? 'Remove reaction' : 'React',
     onclick: () => react(m, e === mine ? '' : e),
-  })));
+  })), h('button', {
+    type: 'button', class: 'more', text: '+', title: 'More emoji', 'aria-label': 'More emoji',
+    onclick: () => { closeReactPicker(); openEmojiPicker({ react: m }); },
+  }));
   picker.classList.remove('hidden');
   const r = anchor.getBoundingClientRect();
   const w = picker.offsetWidth;
@@ -910,6 +926,7 @@ async function sendText() {
   autoGrow();
   cancelCompose();
   state.typingSentAt = 0; // typing the next message is announced at once
+  hideSuggest();
   try {
     if (editing) {
       updateMessage(await api(`/api/messages/${enc(editing.id)}`, { method: 'PATCH', body: { text } }));
@@ -1143,6 +1160,286 @@ function renderBrowserNotify() {
     h('button', { type: 'button', class: 'btn small', text: 'Allow', onclick: requestWebNotifications }));
 }
 
+// ---------------------------------------------------------------- emoji picker
+
+// The full emoji set (Unicode, in WhatsApp's categories and Unicode's
+// sub-groups, with CLDR keywords for search), drawn by the PC's emoji font.
+// Emoji the font cannot draw (newer than the system) are hidden.
+const emojiPicker = { data: null, all: null, byEmoji: null, mode: null, maxVersion: Infinity };
+
+function emojiRenders(e, ctx, ref) {
+  ctx.clearRect(0, 0, 40, 40);
+  ctx.fillText(e, 2, 30);
+  const px = ctx.getImageData(0, 0, 40, 40).data;
+  let colored = false;
+  for (let i = 0; i < px.length && !colored; i += 4) {
+    if (px[i + 3] > 64 && Math.max(px[i], px[i + 1], px[i + 2]) - Math.min(px[i], px[i + 1], px[i + 2]) > 40) colored = true;
+  }
+  // Unsupported sequences draw as several glyphs: wider than one emoji.
+  return colored && ctx.measureText(e).width < ref * 1.6;
+}
+
+// detectEmojiSupport finds the newest Emoji version the font can draw, using
+// one probe emoji per version. If even a basic emoji does not draw in
+// colour, detection is unreliable and everything is shown.
+async function detectEmojiSupport(data) {
+  try { await document.fonts.load('24px "Twemoji Country Flags"', '\u{1F1FA}\u{1F1F8}'); } catch { /* no flag font */ }
+  const ctx = h('canvas', { width: '40', height: '40' }).getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { maxVersion: Infinity, flags: true };
+  ctx.font = `24px ${getComputedStyle(document.documentElement).getPropertyValue('--emoji-font')}`;
+  ctx.textBaseline = 'alphabetic';
+  const ref = ctx.measureText('\u{1F600}').width;
+  if (!emojiRenders('\u{1F600}', ctx, ref)) return { maxVersion: Infinity, flags: true };
+  let maxVersion = Infinity;
+  data.VERSIONS.forEach((v, i) => {
+    if (maxVersion === Infinity && parseFloat(v) >= 12 && !emojiRenders(data.PROBES[i], ctx, ref)) maxVersion = i - 1;
+  });
+  return { maxVersion, flags: emojiRenders('\u{1F1FA}\u{1F1F8}', ctx, ref) };
+}
+
+function recentEmoji() {
+  try { return JSON.parse(localStorage.getItem('vchat.recentEmoji') || '[]').filter((e) => typeof e === 'string'); } catch { return []; }
+}
+
+function rememberEmoji(e) {
+  const list = [e, ...recentEmoji().filter((x) => x !== e)].slice(0, 24);
+  try { localStorage.setItem('vchat.recentEmoji', JSON.stringify(list)); } catch { /* storage unavailable */ }
+}
+
+// stem reduces a word to a rough stem so "smile" also finds "smiling" and
+// "kiss" finds "kisses".
+function stem(w) {
+  if (w.length > 5 && w.endsWith('ing')) w = w.slice(0, -3);
+  else if (w.length > 4 && w.endsWith('ies')) w = w.slice(0, -3) + 'y';
+  else if (w.length > 4 && /(ss|sh|ch|x|z)es$/.test(w)) w = w.slice(0, -2);
+  else if (w.length > 4 && w.endsWith('ed')) w = w.slice(0, -2);
+  else if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) w = w.slice(0, -1);
+  if (w.length > 3 && w.endsWith('e')) w = w.slice(0, -1);
+  return w;
+}
+
+const words = (text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+async function loadEmoji() {
+  if (emojiPicker.data) return;
+  if (!emojiPicker.loading) {
+    emojiPicker.loading = (async () => {
+      const data = await import('/emoji-data.js');
+      const support = await detectEmojiSupport(data);
+      let order = 0;
+      const all = [];
+      emojiPicker.data = data.CATEGORIES.map((c) => ({
+        key: c.key, label: c.label, icon: c.icon,
+        groups: c.groups.map((g) => ({
+          label: g.label,
+          emoji: (c.key === 'flags' && !support.flags ? [] : g.emoji.filter((e) => e[2] <= support.maxVersion)).map(([e, name, , kw]) => {
+            const item = { e, name, lname: name.toLowerCase(), words: words(name), kws: words(kw), order: order++ };
+            item.stems = [...item.words, ...item.kws].map(stem);
+            all.push(item);
+            return item;
+          }),
+        })).filter((g) => g.emoji.length),
+      })).filter((c) => c.groups.length);
+      emojiPicker.all = all;
+      emojiPicker.byEmoji = new Map(all.map((it) => [it.e, it]));
+    })();
+  }
+  await emojiPicker.loading;
+}
+
+function emojiButtons(list) {
+  return h('div', { class: 'ep-grid' }, list.map((it) => h('button', { type: 'button', 'data-emoji': it.e, title: it.name, 'aria-label': it.name, text: it.e })));
+}
+
+function buildEmojiPicker() {
+  const tabs = $('#ep-tabs');
+  const body = $('#ep-body');
+  const recent = recentEmoji().map((e) => emojiPicker.byEmoji.get(e) || { e, name: e });
+  const cats = [...(recent.length ? [{ key: 'recent', label: 'Recent', icon: '\u{1F552}', groups: [{ label: '', emoji: recent }] }] : []), ...emojiPicker.data];
+  tabs.replaceChildren(...cats.map((c, i) => h('button', {
+    type: 'button', role: 'tab', class: i === 0 ? 'active' : null, title: c.label, 'aria-label': c.label, 'data-cat': c.key, text: c.icon,
+    onclick: () => {
+      if ($('#ep-search').value) {
+        $('#ep-search').value = '';
+        buildEmojiPicker();
+      }
+      $(`#ep-body [data-section="${c.key}"]`)?.scrollIntoView({ block: 'start' });
+    },
+  })));
+  body.replaceChildren(...cats.flatMap((c) => [
+    h('h4', { 'data-section': c.key, text: c.label }),
+    ...c.groups.flatMap((g) => [c.groups.length > 1 && g.label ? h('h5', { text: g.label }) : null, emojiButtons(g.emoji)]),
+  ]).filter(Boolean));
+  body.scrollTop = 0;
+}
+
+// scoreEmoji ranks an emoji for a search: every query word must match its
+// name or keywords (exactly, by stem, or as a prefix).
+function scoreEmoji(it, qWords, qStems) {
+  let score = 0;
+  for (let i = 0; i < qWords.length; i++) {
+    const w = qWords[i];
+    const st = qStems[i];
+    if (it.words.includes(w)) score += 4;
+    else if (it.kws.includes(w)) score += 3;
+    else if (it.stems.includes(st)) score += 2;
+    else if (it.stems.some((t) => t.startsWith(st)) || it.lname.includes(w)) score += 1;
+    else return 0;
+  }
+  if (it.lname.startsWith(qWords.join(' '))) score += 2;
+  return score;
+}
+
+function searchEmoji(q) {
+  const qWords = words(q);
+  if (!qWords.length) {
+    buildEmojiPicker();
+    return;
+  }
+  const qStems = qWords.map(stem);
+  const hits = [];
+  for (const it of emojiPicker.all) {
+    const sc = scoreEmoji(it, qWords, qStems);
+    if (sc) hits.push([sc, it]);
+  }
+  hits.sort((a, b) => b[0] - a[0] || a[1].order - b[1].order);
+  $('#ep-body').replaceChildren(hits.length ? emojiButtons(hits.slice(0, 300).map(([, it]) => it)) : h('div', { class: 'ep-empty', text: 'No emoji found' }));
+}
+
+// openEmojiPicker opens the picker to insert into the message box, or with
+// {react: message} to react to a message.
+async function openEmojiPicker(mode = {}) {
+  closeReactPicker();
+  closeMenu();
+  hideSuggest();
+  emojiPicker.mode = mode;
+  const picker = $('#emoji-picker');
+  picker.classList.remove('hidden');
+  picker.setAttribute('aria-label', mode.react ? 'React with an emoji' : 'Emoji');
+  $('#emoji-btn').setAttribute('aria-expanded', String(!mode.react));
+  if (!emojiPicker.data) {
+    $('#ep-body').replaceChildren(h('div', { class: 'ep-empty', text: 'Loading emoji…' }));
+    try {
+      await loadEmoji();
+    } catch (e) {
+      $('#ep-body').replaceChildren(h('div', { class: 'ep-empty', text: `Could not load emoji: ${e.message}` }));
+      return;
+    }
+  }
+  $('#ep-search').value = '';
+  buildEmojiPicker();
+  if (window.matchMedia('(pointer: fine)').matches) $('#ep-search').focus();
+}
+
+function closeEmojiPicker() {
+  $('#emoji-picker').classList.add('hidden');
+  $('#emoji-btn').setAttribute('aria-expanded', 'false');
+  emojiPicker.mode = null;
+}
+
+function insertAtCursor(text, start, end) {
+  const t = $('#input');
+  start ??= t.selectionStart ?? t.value.length;
+  end ??= t.selectionEnd ?? start;
+  t.setRangeText(text, start, end, 'end');
+  autoGrow();
+  maybeSendTyping();
+}
+
+function pickEmoji(e) {
+  rememberEmoji(e);
+  const mode = emojiPicker.mode || {};
+  if (mode.react) {
+    closeEmojiPicker();
+    react(mode.react, e);
+    return;
+  }
+  insertAtCursor(e); // the picker stays open, like WhatsApp
+}
+
+// Highlight the tab of the section being scrolled through.
+function syncEmojiTab() {
+  const body = $('#ep-body');
+  let current = null;
+  for (const hd of body.querySelectorAll('h4[data-section]')) {
+    if (hd.offsetTop - body.offsetTop <= body.scrollTop + 8) current = hd.dataset.section;
+  }
+  if (!current) return;
+  for (const b of $('#ep-tabs').children) b.classList.toggle('active', b.dataset.cat === current);
+}
+
+// ---------------------------------------------------------------- emoji suggestions while typing
+
+// After a word like "kiss" a small bar offers matching emoji; a click or Tab
+// replaces the word. Very common words are ignored.
+const STOPWORDS = new Set(('the and you your for are with not but all can has have had was were this that one out new now get got ' +
+  'how its our any who his her she him may see two way use from they them then than what when where will just like').split(' '));
+const suggest = { word: null, start: 0, end: 0, items: [], dismissed: null };
+
+function suggestFor(word) {
+  const w = word.toLowerCase();
+  const st = stem(w);
+  const recent = recentEmoji();
+  const scored = [];
+  for (const it of emojiPicker.all) {
+    let sc = it.words.includes(w) ? 3 : it.kws.includes(w) ? 2 : it.stems.includes(st) ? 1 : 0;
+    if (!sc) continue;
+    const r = recent.indexOf(it.e);
+    if (r >= 0) sc += 2 - r / 24; // favour emoji the user picks often
+    scored.push([sc, it]);
+  }
+  scored.sort((a, b) => b[0] - a[0] || a[1].order - b[1].order);
+  return scored.slice(0, 7).map(([, it]) => it);
+}
+
+function hideSuggest() {
+  suggest.word = null;
+  $('#emoji-suggest').classList.add('hidden');
+}
+
+function updateSuggest() {
+  const t = $('#input');
+  if (!state.me?.emojiSuggest || t.selectionStart !== t.selectionEnd) {
+    hideSuggest();
+    return;
+  }
+  const m = /(?:^|[^\p{L}\p{N}_])(\p{L}{3,24})$/u.exec(t.value.slice(0, t.selectionStart));
+  const word = m?.[1];
+  if (!word || STOPWORDS.has(word.toLowerCase()) || word === suggest.dismissed) {
+    hideSuggest();
+    return;
+  }
+  if (!emojiPicker.all) {
+    loadEmoji().then(() => { if ($('#input').value.slice(0, $('#input').selectionStart).endsWith(word)) updateSuggest(); }).catch(() => {});
+    return;
+  }
+  const items = suggestFor(word);
+  if (!items.length) {
+    hideSuggest();
+    return;
+  }
+  Object.assign(suggest, { word, start: t.selectionStart - word.length, end: t.selectionStart, items });
+  $('#emoji-suggest').replaceChildren(
+    h('span', { class: 'es-word', text: `${word} →` }),
+    ...items.map((it) => h('button', {
+      type: 'button', role: 'option', title: it.name, 'aria-label': it.name, text: it.e,
+      onmousedown: (e) => e.preventDefault(), // keep the focus in the message box
+      onclick: () => acceptSuggest(it),
+    })),
+    h('span', { class: 'es-hint', text: 'Tab' }),
+  );
+  $('#emoji-suggest').classList.remove('hidden');
+}
+
+function acceptSuggest(it = suggest.items[0]) {
+  if (!suggest.word || !it) return;
+  rememberEmoji(it.e);
+  insertAtCursor(it.e, suggest.start, suggest.end);
+  suggest.dismissed = null;
+  hideSuggest();
+  $('#input').focus();
+}
+
 // ---------------------------------------------------------------- context menus
 
 // Right-click menus for chats and messages. Shift + right-click keeps the
@@ -1166,7 +1463,10 @@ function openMenu(e, items) {
         type: 'button', role: 'menuitem', class: em === it.mine ? 'mine' : null, text: em,
         title: em === it.mine ? 'Remove reaction' : 'React',
         onclick: () => { closeMenu(); it.onpick(em); },
-      })));
+      })), it.onmore ? h('button', {
+        type: 'button', role: 'menuitem', class: 'more', text: '+', title: 'More emoji', 'aria-label': 'More emoji',
+        onclick: () => { closeMenu(); it.onmore(); },
+      }) : null);
     }
     return h('button', {
       type: 'button', role: 'menuitem', class: 'ctx-item' + (it.danger ? ' danger' : ''), disabled: !!it.disabled,
@@ -1240,7 +1540,9 @@ function messageMenu(m, el, target) {
   const link = target.closest('.text a');
   const live = !m.deleted;
   return [
-    live && canWrite ? { emojis: QUICK_EMOJI, mine, onpick: (em) => react(m, em === mine ? '' : em) } : null,
+    live && canWrite ? {
+      emojis: QUICK_EMOJI, mine, onpick: (em) => react(m, em === mine ? '' : em), onmore: () => openEmojiPicker({ react: m }),
+    } : null,
     live && canWrite ? { label: 'Reply', icon: ICON.reply, action: () => startReply(m) } : null,
     live && (selected || m.text) ? { label: selected ? 'Copy selection' : 'Copy text', icon: ICON.copy, action: () => copyText(selected || m.text) } : null,
     link ? { label: 'Copy link', icon: ICON.copy, action: () => copyText(link.href) } : null,
@@ -1434,6 +1736,7 @@ function openSettings() {
   $('#set-persistent').checked = me.persistentNotify;
   $('#set-preview').checked = me.notifyPreview;
   $('#set-receipts').checked = me.readReceipts;
+  $('#set-emoji-suggest').checked = me.emojiSuggest;
   const sel = $('#set-sound');
   sel.replaceChildren(...[...(me.sounds || []), 'off'].map((n) => h('option', { value: n, text: SOUND_LABELS[n] || n })));
   sel.value = me.sound || 'off';
@@ -1504,6 +1807,7 @@ async function saveSettings(e) {
     notifyPreview: $('#set-preview').checked,
     sound: $('#set-sound').value,
     readReceipts: $('#set-receipts').checked,
+    emojiSuggest: $('#set-emoji-suggest').checked,
   };
   if (state.me.autostartAvailable) body.autostart = $('#set-autostart').checked;
   if (state.me.update?.enabled) body.autoUpdate = $('#set-autoupdate').checked;
@@ -1576,6 +1880,18 @@ function wire() {
   const input = $('#input');
   $('#composer').addEventListener('submit', (e) => { e.preventDefault(); sendText(); });
   input.addEventListener('keydown', (e) => {
+    if (suggest.word && e.key === 'Tab' && !e.shiftKey) {
+      e.preventDefault();
+      acceptSuggest();
+      return;
+    }
+    if (suggest.word && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      suggest.dismissed = suggest.word;
+      hideSuggest();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendText();
@@ -1592,7 +1908,10 @@ function wire() {
       }
     }
   });
-  input.addEventListener('input', () => { autoGrow(); maybeSendTyping(); });
+  input.addEventListener('input', () => { autoGrow(); maybeSendTyping(); updateSuggest(); });
+  input.addEventListener('click', updateSuggest);
+  input.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') updateSuggest(); });
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) hideSuggest(); }, 0));
   input.addEventListener('paste', (e) => {
     const files = [...(e.clipboardData?.files || [])];
     if (files.length) {
@@ -1601,6 +1920,27 @@ function wire() {
     }
   });
   $('#attach').addEventListener('click', () => $('#file-input').click());
+  $('#emoji-btn').addEventListener('click', () => {
+    if (!$('#emoji-picker').classList.contains('hidden') && !emojiPicker.mode?.react) {
+      closeEmojiPicker();
+      $('#input').focus();
+    } else {
+      openEmojiPicker();
+    }
+  });
+  $('#ep-body').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-emoji]');
+    if (b) pickEmoji(b.dataset.emoji);
+  });
+  $('#ep-body').addEventListener('scroll', syncEmojiTab);
+  $('#ep-search').addEventListener('input', (e) => searchEmoji(e.target.value));
+  $('#ep-search').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { // pick the first match
+      e.preventDefault();
+      const first = $('#ep-body [data-emoji]');
+      if (first) pickEmoji(first.dataset.emoji);
+    }
+  });
   $('#file-input').addEventListener('change', (e) => {
     sendFiles([...e.target.files]);
     e.target.value = '';
@@ -1631,9 +1971,14 @@ function wire() {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#react-picker, [data-act="react"]')) closeReactPicker();
     if (!e.target.closest('#ctx-menu')) closeMenu();
+    if (!e.target.closest('#emoji-picker, #emoji-btn, #react-picker, #ctx-menu, #input')) closeEmojiPicker();
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (!$('#emoji-picker').classList.contains('hidden')) {
+      closeEmojiPicker();
+      $('#input').focus();
+    }
     closeReactPicker();
     closeMenu();
     if (!$('#lightbox').classList.contains('hidden')) $('#lightbox').classList.add('hidden');
