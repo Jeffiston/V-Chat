@@ -326,6 +326,40 @@ Still open from M3:
   then asks the running instance (`POST /api/show`), and opens a window only as a last
   resort.
 
+### M3.6 — Peer-to-peer updates (done)
+- [x] **Signed releases** (`internal/update`): a release is an executable plus
+  `<exe>.sig`. The manifest holds version, platform, SHA-256 and size, and is signed with
+  the publisher's Ed25519 key. Every build embeds the public key
+  (`internal/update/publisher.pub`). `cmd/vchat-release` does `keygen` / `sign` / `verify`.
+- [x] **Spreading:**
+  - Discovery announcements carry `ver` and `pkg` hints. They are outside the
+    announcement signature, so older peers still verify them; that is safe because the
+    packages themselves are signed.
+  - A copy that sees a newer package for its platform fetches the manifest
+    (`GET /p2p/v1/update/manifest`), verifies the signature, platform and version, then
+    downloads the program (`GET /p2p/v1/update/binary`) and checks size and SHA-256.
+  - It installs only when the chat window is not in use: the running file is renamed to
+    `.old`, the new one written in its place, and the program restarts.
+  - Downloads start after a random 0–20 s delay, from a random peer that has the
+    version, to spread the load. Updated copies serve the update further.
+- [x] **Restart with health check:** after a clean shutdown the old process starts the new
+  one and waits up to 30 s for its `instance.json` PID and `/api/ping`. Otherwise it
+  restores `.old` (`Rollback`) and starts that. The new copy deletes the leftovers after
+  30 s of healthy running.
+- [x] **Installer:**
+  - "for me only" by default, so updates need no admin rights;
+  - "all users" gives the program folder users-modify rights and adds the firewall rule;
+  - bundles the `.sig`;
+  - runs `vchat --update-check 8s` (listen-only discovery) to install a newer network
+    version before starting.
+- [x] **UI:** auto-update switch and status in Settings → System. The page reloads itself
+  when the agent comes back with a new version.
+- [x] Release workflow signs every program when the `VCHAT_RELEASE_KEY` secret is set.
+- [x] `scripts/e2e/update.sh`: real 0.9.0 / 0.9.1 binaries. B updates from A and restarts as
+  0.9.1, and C's installer check installs 0.9.1. Unit tests cover tampering, foreign keys,
+  downgrades, unsigned peers, idle and auto-off, `CheckNow`, and rollback of a broken
+  update.
+
 ### M4 — Hardening
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
 - [ ] Encrypt the local database at rest (optional)

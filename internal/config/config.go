@@ -39,6 +39,8 @@ type Settings struct {
 	PersistentNotify bool `json:"persistentNotify"`
 	// Sound played for new messages: long1, short1..short4 or off.
 	Sound string `json:"sound"`
+	// AutoUpdate installs newer signed versions found on the network.
+	AutoUpdate bool `json:"autoUpdate"`
 	// DonateURL is shown as "Buy me a coffee" in the About section (hidden if empty).
 	DonateURL string `json:"donateURL"`
 	AppWindow bool   `json:"appWindow"`
@@ -98,6 +100,7 @@ func Load(dataDir string) (*Config, error) {
 		AppWindow:     true,
 
 		PersistentNotify: true,
+		AutoUpdate:       true,
 		Sound:            "long1",
 	}
 	data, err := os.ReadFile(c.path)

@@ -98,6 +98,62 @@ same network and the two users see each other within a few seconds.
 
 Your display name defaults to your OS account name. Change it, and the other options, under ⚙ Settings.
 
+## Network updates
+
+Update **one** PC and the rest follow, without internet.
+
+- **Spreading:**
+  - Each V-Chat announces its version.
+  - When it sees a colleague running a **newer signed release**, it downloads the program
+    from that colleague, checks your signature, swaps itself in and restarts. The open
+    chat window reloads.
+  - It does this only while you are not using the chat window. You can switch automatic
+    updates off in ⚙ Settings → System.
+  - PCs that come online later catch up the same way.
+- **Installer:** before starting V-Chat, the installer looks on the network for 8 seconds.
+  If a colleague already runs a newer version, it installs that one instead.
+- **Safety:**
+  - Only programs signed with **your** private key are ever installed, so nobody on the
+    network can push a fake or modified V-Chat.
+  - If an updated V-Chat fails to start, the previous version is restored automatically.
+  - Development builds (`go run`, unsigned `go build`) never update themselves.
+
+**One-time setup** (on your PC):
+
+1. Create the signing key, and keep the file secret and backed up:
+
+```bash
+go run ./cmd/vchat-release keygen D:\Keys\vchat-release.key
+```
+
+2. Put the public key it prints into `internal/update/publisher.pub`, then commit and push.
+
+**Each release:**
+
+1. Raise the version number.
+2. Build and sign. This creates `vchat.exe` plus `vchat.exe.sig`; always keep them together:
+
+```bash
+go generate ./cmd/vchat
+```
+```bash
+go build -ldflags "-H=windowsgui -X github.com/Jeffiston/V-Chat/internal/core.Version=0.4.0" -o vchat.exe .\cmd\vchat
+```
+```bash
+go run ./cmd/vchat-release sign -key D:\Keys\vchat-release.key -version 0.4.0 vchat.exe
+```
+
+3. Install it on one PC, with the installer or by copying both files. The other PCs update
+   within about a minute once they see it.
+
+The first time, every PC needs this signed release installed by hand, because V-Chat
+0.3.x has no updater yet.
+
+To let GitHub sign releases instead:
+
+1. Add the contents of the key file as the repository secret `VCHAT_RELEASE_KEY`.
+2. Push a tag such as `v0.4.0`.
+
 ## How it works
 
 ```
@@ -134,6 +190,7 @@ vchat [options]
   --p2p-port N           peer-to-peer TCP port (default 47801)
   --discovery-port N     discovery UDP port (default 47802)
   --no-tray              run headless; the browser shows notifications instead
+  --update-check 8s      look for a newer signed version on the network, install it, exit
   --version
 ```
 

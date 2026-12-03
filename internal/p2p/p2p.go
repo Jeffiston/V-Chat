@@ -17,6 +17,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -39,6 +40,9 @@ const (
 	PathHello = "/p2p/v1/hello"
 	PathInbox = "/p2p/v1/inbox"
 	PathBlobs = "/p2p/v1/blobs/"
+
+	PathUpdateManifest = "/p2p/v1/update/manifest"
+	PathUpdateBinary   = "/p2p/v1/update/binary"
 )
 
 // ErrMisdirected means the peer at that address is not the intended recipient
@@ -90,8 +94,17 @@ type Handler interface {
 	StoreBlob(from Sender, hash string, r io.Reader) error
 }
 
+// UpdateSource serves this copy's signed release to peers (network updates).
+type UpdateSource interface {
+	UpdateManifest() []byte // nil: nothing to serve
+	UpdateBinary() (*os.File, int64, error)
+}
+
 // Server serves the peer-to-peer API.
 type Server struct {
+	// Updates, if set, serves this copy's signed release to peers.
+	Updates UpdateSource
+
 	id      *identity.Identity
 	h       Handler
 	allowed func(net.IP) bool
@@ -122,6 +135,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.inbox(w, r, host)
 	case len(r.URL.Path) > len(PathBlobs) && r.URL.Path[:len(PathBlobs)] == PathBlobs:
 		s.blob(w, r, host, r.URL.Path[len(PathBlobs):])
+	case (r.URL.Path == PathUpdateManifest || r.URL.Path == PathUpdateBinary) && r.Method == http.MethodGet:
+		s.update(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -207,6 +222,37 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request, host, hash string)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// update serves the signed release manifest or the program itself. The
+// receiver verifies both against the publisher key, so serving needs no trust.
+func (s *Server) update(w http.ResponseWriter, r *http.Request) {
+	if _, code, err := s.verify(r, ""); err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
+	var manifest []byte
+	if s.Updates != nil {
+		manifest = s.Updates.UpdateManifest()
+	}
+	if manifest == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if r.URL.Path == PathUpdateManifest {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(manifest)
+		return
+	}
+	f, size, err := s.Updates.UpdateBinary()
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	_, _ = io.Copy(w, f)
 }
 
 // Client sends signed requests to peers.
@@ -299,6 +345,41 @@ func (c *Client) PutBlob(ctx context.Context, addr string, port int, to, hash st
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		return statusErr(resp)
+	}
+	return nil
+}
+
+// UpdateManifest fetches a peer's signed release manifest.
+func (c *Client) UpdateManifest(ctx context.Context, addr string, port int, to string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	resp, err := c.do(ctx, http.MethodGet, addr, port, to, PathUpdateManifest, nil, 0, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusErr(resp)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+}
+
+// UpdateBinary downloads a peer's program into w (at most max bytes).
+func (c *Client) UpdateBinary(ctx context.Context, addr string, port int, to string, w io.Writer, max int64) error {
+	resp, err := c.do(ctx, http.MethodGet, addr, port, to, PathUpdateBinary, nil, 0, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return statusErr(resp)
+	}
+	n, err := io.Copy(w, io.LimitReader(resp.Body, max+1))
+	if err != nil {
+		return err
+	}
+	if n > max {
+		return errors.New("download larger than announced")
 	}
 	return nil
 }

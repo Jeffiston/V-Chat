@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.3.5-dev"
+var Version = "0.4.0-dev"
 
 // Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {
@@ -59,6 +59,8 @@ type Options struct {
 	EditWindow time.Duration
 	// NotifyCooldown overrides DefaultNotifyCooldown (tests).
 	NotifyCooldown time.Duration
+	// UpdateStatus reports the network updater's status for the UI.
+	UpdateStatus func() any
 	// PlaySound plays a notification sound (nil: no sounds).
 	PlaySound     func(name string)
 	OnlineTimeout time.Duration
@@ -67,18 +69,19 @@ type Options struct {
 
 // Service is the heart of V-Chat.
 type Service struct {
-	cfg        *config.Config
-	id         *identity.Identity
-	st         *store.Store
-	blobs      *BlobStore
-	client     *p2p.Client
-	p2pPort    int
-	autostart  Autostarter
-	playSound  func(string)
-	editWindow time.Duration
-	cooldown   time.Duration // per-chat quiet time between notifications
-	timeout    time.Duration
-	logf       func(string, ...any)
+	cfg          *config.Config
+	id           *identity.Identity
+	st           *store.Store
+	blobs        *BlobStore
+	client       *p2p.Client
+	p2pPort      int
+	autostart    Autostarter
+	playSound    func(string)
+	updateStatus func() any
+	editWindow   time.Duration
+	cooldown     time.Duration // per-chat quiet time between notifications
+	timeout      time.Duration
+	logf         func(string, ...any)
 
 	// Bus delivers live events to UI clients.
 	Bus *Bus
@@ -144,26 +147,27 @@ func New(o Options) *Service {
 		o.NotifyCooldown = DefaultNotifyCooldown
 	}
 	return &Service{
-		cfg:        o.Config,
-		id:         o.Identity,
-		st:         o.Store,
-		blobs:      o.Blobs,
-		client:     o.Client,
-		p2pPort:    o.P2PPort,
-		autostart:  o.Autostart,
-		playSound:  o.PlaySound,
-		editWindow: o.EditWindow,
-		cooldown:   o.NotifyCooldown,
-		bursts:     map[string]*burst{},
-		timeout:    o.OnlineTimeout,
-		logf:       o.Logf,
-		Bus:        NewBus(),
-		ctx:        context.Background(),
-		notifier:   nopNotifier{},
-		announce:   func() {},
-		online:     map[string]time.Time{},
-		workers:    map[string]*worker{},
-		typingAt:   map[string]time.Time{},
+		cfg:          o.Config,
+		id:           o.Identity,
+		st:           o.Store,
+		blobs:        o.Blobs,
+		client:       o.Client,
+		p2pPort:      o.P2PPort,
+		autostart:    o.Autostart,
+		playSound:    o.PlaySound,
+		editWindow:   o.EditWindow,
+		updateStatus: o.UpdateStatus,
+		cooldown:     o.NotifyCooldown,
+		bursts:       map[string]*burst{},
+		timeout:      o.OnlineTimeout,
+		logf:         o.Logf,
+		Bus:          NewBus(),
+		ctx:          context.Background(),
+		notifier:     nopNotifier{},
+		announce:     func() {},
+		online:       map[string]time.Time{},
+		workers:      map[string]*worker{},
+		typingAt:     map[string]time.Time{},
 	}
 }
 
@@ -338,6 +342,18 @@ func (s *Service) AttachUI() (detach func()) {
 	}
 }
 
+// PublishMe pushes the current Me (settings, update status) to the UI.
+func (s *Service) PublishMe() {
+	s.Bus.Publish(Event{Type: "me", Data: s.Me()})
+}
+
+// UIFocused reports whether the user is in the chat window right now.
+func (s *Service) UIFocused() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.uiFocusedLocked()
+}
+
 // UIAttached reports whether a chat window is connected.
 func (s *Service) UIAttached() bool {
 	s.mu.Lock()
@@ -442,6 +458,8 @@ type Me struct {
 	Sound            string   `json:"sound"`
 	Sounds           []string `json:"sounds"`
 	DonateURL        string   `json:"donateURL"`
+	// Update is the network updater's status (enabled, version, state...).
+	Update any `json:"update,omitempty"`
 	// Autostart reports whether V-Chat starts at sign-in; AutostartAvailable
 	// is false when it cannot be configured (e.g. a "go run" build).
 	Autostart          bool `json:"autostart"`
@@ -461,6 +479,9 @@ func (s *Service) Me() Me {
 	}
 	if c.DonateURL != "" {
 		me.DonateURL = c.DonateURL
+	}
+	if s.updateStatus != nil {
+		me.Update = s.updateStatus()
 	}
 	if s.autostart != nil {
 		me.AutostartAvailable = true
@@ -485,6 +506,7 @@ type SettingsUpdate struct {
 
 	PersistentNotify *bool   `json:"persistentNotify"`
 	Sound            *string `json:"sound"`
+	AutoUpdate       *bool   `json:"autoUpdate"`
 }
 
 // UpdateSettings applies a settings change.
@@ -519,6 +541,9 @@ func (s *Service) UpdateSettings(u SettingsUpdate) (Me, error) {
 		}
 		if u.Sound != nil {
 			c.Sound = *u.Sound
+		}
+		if u.AutoUpdate != nil {
+			c.AutoUpdate = *u.AutoUpdate
 		}
 	})
 	if err != nil {

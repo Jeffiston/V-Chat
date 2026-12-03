@@ -173,7 +173,7 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]string{"app": "vchat", "id": s.svc.SelfID()})
+	writeJSON(w, map[string]string{"app": "vchat", "id": s.svc.SelfID(), "version": core.Version})
 }
 
 func (s *Server) png(data func() []byte) http.HandlerFunc {

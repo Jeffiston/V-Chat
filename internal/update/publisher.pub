@@ -1,0 +1,4 @@
+# V-Chat publisher public key (base64 Ed25519), one line below.
+# Create the key pair with:  go run ./cmd/vchat-release keygen <private-key-file>
+# Builds only install network updates signed with the matching private key.
+# While this file holds no key, network updates are switched off.

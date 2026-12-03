@@ -44,6 +44,11 @@ type Announcement struct {
 	OS   string `json:"os"`
 	TS   int64  `json:"ts"`
 	Sig  string `json:"sig"`
+
+	// Update hints (not covered by Sig, so older versions still verify new
+	// announcements; harmless, as update packages are signed separately).
+	Ver string `json:"ver,omitempty"` // program version
+	Pkg string `json:"pkg,omitempty"` // platform of the signed package this peer serves
 }
 
 func (a *Announcement) signingBytes() []byte {
@@ -89,6 +94,9 @@ type Options struct {
 	OnBye      func(id string)
 	Logf       func(format string, args ...any)
 	LoopbackOK bool // also announce to 127.0.0.1 (multi-instance testing)
+	// ListenOnly only listens (no announcements): used by the installer's
+	// network update check, which must not appear as a chat user.
+	ListenOnly bool
 }
 
 // Discovery runs the announcer and listener.
@@ -166,6 +174,12 @@ func New(opts Options) (*Discovery, error) {
 // On exit it sends a "bye" announcement.
 func (d *Discovery) Run(ctx context.Context) {
 	go d.readLoop()
+	if d.opts.ListenOnly {
+		<-ctx.Done()
+		d.recv.Close()
+		d.send.Close()
+		return
+	}
 	t := time.NewTicker(d.opts.Interval)
 	defer t.Stop()
 	rejoin := time.NewTicker(time.Minute)
@@ -350,7 +364,7 @@ func (d *Discovery) handle(pkt []byte, src *net.UDPAddr) {
 		if d.opts.OnHello != nil {
 			d.opts.OnHello(Seen{Announcement: a, Addr: addr})
 		}
-		if reply {
+		if reply && !d.opts.ListenOnly {
 			_, _ = d.send.WriteToUDP(d.build(TypeHello), &net.UDPAddr{IP: src.IP, Port: d.opts.Port})
 		}
 	case TypeBye:

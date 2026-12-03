@@ -17,6 +17,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -37,6 +38,7 @@ import (
 	"github.com/Jeffiston/V-Chat/internal/sound"
 	"github.com/Jeffiston/V-Chat/internal/store"
 	"github.com/Jeffiston/V-Chat/internal/tray"
+	"github.com/Jeffiston/V-Chat/internal/update"
 	"github.com/Jeffiston/V-Chat/internal/winfocus"
 	"github.com/Jeffiston/V-Chat/web"
 )
@@ -59,9 +61,15 @@ type options struct {
 	noTray, background        bool
 	autostart                 string // "on", "off" or ""
 	peers, nets               []string
+	updateCheck               time.Duration // installer: look for a newer version on the LAN, then exit
 }
 
+// startExe is the program's path, taken at startup: once an update renames
+// the running file to <exe>.old, asking the OS again would return that name.
+var startExe string
+
 func main() {
+	startExe = executablePath()
 	var o options
 	var version bool
 	flag.StringVar(&o.dataDir, "data", config.DefaultDataDir(), "data directory")
@@ -73,6 +81,7 @@ func main() {
 	flag.BoolVar(&o.background, "background", false, "start in the tray without opening the chat window")
 	flag.StringVar(&o.autostart, "autostart", "", "`on` or off: start V-Chat when you sign in (saved)")
 	flag.BoolVar(&version, "version", false, "print version and exit")
+	flag.DurationVar(&o.updateCheck, "update-check", 0, "look for a newer signed V-Chat on the network for this `long`, install it and exit (used by the installer)")
 	flag.Var((*listFlag)(&o.peers), "peer", "extra peer `host[:port]` to announce to, for networks that block broadcast (repeatable)")
 	flag.Var((*listFlag)(&o.nets), "allow-net", "also accept peers from this `CIDR` (besides private, loopback and link-local ranges; repeatable)")
 	flag.Parse()
@@ -84,9 +93,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "--autostart must be on or off")
 		os.Exit(2)
 	}
+	if o.updateCheck > 0 {
+		if err := updateCheck(o); err != nil {
+			log.Printf("update check: %v", err)
+		}
+		return
+	}
 	if err := run(o); err != nil {
 		log.Printf("fatal: %v", err)
 		os.Exit(1)
+	}
+	if target := pendingRestart(); target != "" {
+		restartInto(o.dataDir, startExe, restartArgs(os.Args[1:]), target)
 	}
 }
 
@@ -205,10 +223,13 @@ func run(o options) error {
 	}
 
 	allowed := discovery.LANPolicy(settings.AllowedNets)
+	client := p2p.NewClient(id)
 	var soundErr sync.Once
+	var upd *update.Updater
 	svc := core.New(core.Options{
-		Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: p2p.NewClient(id),
+		Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: client,
 		P2PPort: actualP2PPort, Autostart: auto, Logf: log.Printf,
+		UpdateStatus: func() any { return upd.Status() },
 		PlaySound: func(name string) {
 			if err := sound.Play(name); err != nil {
 				soundErr.Do(func() { log.Printf("cannot play sounds: %v", err) })
@@ -220,10 +241,49 @@ func run(o options) error {
 	defer stop()
 	var wg sync.WaitGroup
 
+	// Network updates: signed releases spread from peer to peer.
+	exe := startExe
+	upd = update.New(update.Options{
+		Exe: exe, StageDir: filepath.Join(dataDir, "updates"), PublicKey: update.PublisherKey(),
+		Platform: update.Platform(), Fetcher: p2pFetcher{client},
+		Auto:     func() bool { return cfg.Get().AutoUpdate },
+		Idle:     func() bool { return !svc.UIFocused() },
+		Install:  func(version string) { setPendingRestart(version); stop() },
+		OnStatus: func(update.Status) { svc.PublishMe() },
+		Jitter:   updateJitter(), Logf: log.Printf,
+	})
+	if upd.Enabled() {
+		ver, _ := upd.Advertise()
+		log.Printf("network updates: on (signed release %s)", ver)
+	} else {
+		log.Printf("network updates: off (%s)", upd.Status().Reason)
+	}
+	if update.PendingCleanup(exe) { // we are the result of an update: tidy up once we run fine
+		go func() {
+			select {
+			case <-time.After(30 * time.Second):
+				update.Cleanup(exe)
+			case <-ctx.Done():
+			}
+		}()
+	}
+	go upd.Run(ctx)
+
 	disco, err := discovery.New(discovery.Options{
 		Identity: id, Port: settings.DiscoveryPort, Group: settings.MulticastAddr, Interval: 5 * time.Second,
-		StaticPeers: settings.StaticPeers, Self: svc.Announcement, Allowed: allowed,
-		OnHello: svc.OnHello, OnBye: svc.OnBye, Logf: log.Printf,
+		StaticPeers: settings.StaticPeers, Allowed: allowed, OnBye: svc.OnBye, Logf: log.Printf,
+		Self: func() discovery.Announcement {
+			a := svc.Announcement()
+			a.Ver, a.Pkg = upd.Advertise()
+			if a.Ver == "" {
+				a.Ver = core.Version
+			}
+			return a
+		},
+		OnHello: func(seen discovery.Seen) {
+			svc.OnHello(seen)
+			upd.Observe(update.Peer{ID: seen.ID, Addr: seen.Addr, Port: seen.Port}, seen.Ver, seen.Pkg)
+		},
 	})
 	if err != nil {
 		log.Printf("WARNING: LAN discovery unavailable: %v", err)
@@ -235,8 +295,10 @@ func run(o options) error {
 	go svc.Run(ctx)
 
 	maxBlob := int64(settings.MaxFileMB) << 20
+	p2pHandler := p2p.NewServer(id, svc, allowed, maxBlob, log.Printf)
+	p2pHandler.Updates = upd
 	p2pSrv := &http.Server{
-		Handler:           p2p.NewServer(id, svc, allowed, maxBlob, log.Printf),
+		Handler:           p2pHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
@@ -306,6 +368,200 @@ func run(o options) error {
 	_ = httpUI.Shutdown(shutdownCtx)
 	_ = p2pSrv.Shutdown(shutdownCtx)
 	waitTimeout(&wg, time.Second) // lets discovery send "bye"
+	return nil
+}
+
+// ---- network updates ----
+
+type p2pFetcher struct{ c *p2p.Client }
+
+func (f p2pFetcher) Manifest(ctx context.Context, p update.Peer) ([]byte, error) {
+	return f.c.UpdateManifest(ctx, p.Addr, p.Port, p.ID)
+}
+
+func (f p2pFetcher) Binary(ctx context.Context, p update.Peer, w io.Writer, max int64) error {
+	return f.c.UpdateBinary(ctx, p.Addr, p.Port, p.ID, w, max)
+}
+
+var (
+	restartMu sync.Mutex
+	restartTo string
+)
+
+func setPendingRestart(v string) {
+	restartMu.Lock()
+	restartTo = v
+	restartMu.Unlock()
+}
+
+func pendingRestart() string {
+	restartMu.Lock()
+	defer restartMu.Unlock()
+	return restartTo
+}
+
+func executablePath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if p, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = p
+	}
+	return exe
+}
+
+// updateJitter is the longest random wait before downloading a new version
+// (spreads the load; VCHAT_UPDATE_JITTER overrides it for tests).
+func updateJitter() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("VCHAT_UPDATE_JITTER")); err == nil {
+		return d
+	}
+	return 20 * time.Second
+}
+
+// restartArgs are the arguments for the updated program: the same, but in
+// the background (the open chat window reconnects by itself) and without
+// one-shot options.
+func restartArgs(args []string) []string {
+	var out []string
+	background := false
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimLeft(args[i], "-")
+		name, _, hasValue := strings.Cut(a, "=")
+		switch name {
+		case "autostart", "update-check", "name":
+			if !hasValue && i+1 < len(args) {
+				i++ // skip the value
+			}
+			continue
+		case "background":
+			background = true
+		}
+		out = append(out, args[i])
+	}
+	if !background {
+		out = append(out, "--background")
+	}
+	return out
+}
+
+// restartInto starts the updated program and checks that it comes up; if
+// it does not, the previous version is restored and started instead.
+func restartInto(dataDir, exe string, args []string, target string) {
+	closeLog := setupLog(dataDir)
+	defer closeLog()
+	log.Printf("update: restarting into V-Chat %s", target)
+	cmd := exec.Command(exe, args...)
+	if err := cmd.Start(); err != nil {
+		log.Printf("update: cannot start the new version: %v", err)
+	} else {
+		exited := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(exited) }()
+		if waitHealthy(dataDir, cmd.Process.Pid, 30*time.Second, exited) {
+			log.Printf("update: V-Chat %s is running (pid %d)", target, cmd.Process.Pid)
+			return
+		}
+		_ = cmd.Process.Kill()
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	log.Printf("update: the new version did not start; restoring the previous one")
+	if err := update.Rollback(exe); err != nil {
+		log.Printf("update: rollback failed: %v", err)
+		return
+	}
+	if err := exec.Command(exe, args...).Start(); err != nil {
+		log.Printf("update: cannot restart the previous version: %v", err)
+	}
+}
+
+// waitHealthy waits until the process pid has written instance.json and
+// answers on its UI port.
+func waitHealthy(dataDir string, pid int, timeout time.Duration, exited <-chan struct{}) bool {
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-exited:
+			return false
+		case <-time.After(300 * time.Millisecond):
+		}
+		b, err := os.ReadFile(filepath.Join(dataDir, "instance.json"))
+		if err != nil {
+			continue
+		}
+		var info instanceInfo
+		if json.Unmarshal(b, &info) != nil || info.PID != pid {
+			continue
+		}
+		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/ping", info.UIPort))
+		if err != nil {
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			return true
+		}
+	}
+	return false
+}
+
+// updateCheck is run by the installer: listen to the LAN for a moment and,
+// if a peer runs a newer signed version, install that instead of the one
+// in the installer.
+func updateCheck(o options) error {
+	if err := os.MkdirAll(o.dataDir, 0o700); err != nil {
+		return err
+	}
+	closeLog := setupLog(o.dataDir)
+	defer closeLog()
+	cfg, err := config.Load(o.dataDir)
+	if err != nil {
+		return err
+	}
+	id, err := identity.LoadOrCreate(filepath.Join(o.dataDir, "identity.key"))
+	if err != nil {
+		return err
+	}
+	settings := cfg.Get()
+	if o.discPort > 0 {
+		settings.DiscoveryPort = o.discPort
+	}
+	upd := update.New(update.Options{
+		Exe: startExe, StageDir: filepath.Join(o.dataDir, "updates"), PublicKey: update.PublisherKey(),
+		Platform: update.Platform(), Fetcher: p2pFetcher{p2p.NewClient(id)}, Logf: log.Printf,
+	})
+	if !upd.Enabled() {
+		log.Printf("update check skipped: %s", upd.Status().Reason)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), o.updateCheck+5*time.Minute)
+	defer cancel()
+	disco, err := discovery.New(discovery.Options{
+		Identity: id, Port: settings.DiscoveryPort, Group: settings.MulticastAddr, ListenOnly: true,
+		Allowed: discovery.LANPolicy(append(settings.AllowedNets, o.nets...)), Logf: log.Printf,
+		Self: func() discovery.Announcement { return discovery.Announcement{} },
+		OnHello: func(seen discovery.Seen) {
+			upd.Observe(update.Peer{ID: seen.ID, Addr: seen.Addr, Port: seen.Port}, seen.Ver, seen.Pkg)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	go disco.Run(ctx)
+	ver, err := upd.CheckNow(ctx, o.updateCheck)
+	switch {
+	case err != nil:
+		return err
+	case ver != "":
+		log.Printf("update check: installed V-Chat %s from the network", ver)
+		fmt.Println("installed", ver)
+	default:
+		log.Printf("update check: no newer version on the network")
+	}
 	return nil
 }
 

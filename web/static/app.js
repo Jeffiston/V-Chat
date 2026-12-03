@@ -1010,6 +1010,7 @@ function connectEvents() {
 async function resync() {
   try {
     state.me = await api('/api/me');
+    checkVersion(state.me);
     renderMe();
     await loadConvs();
     if (state.active) {
@@ -1075,6 +1076,8 @@ function handleEvent(ev) {
     case 'me':
       state.me = { ...state.me, ...ev.data };
       renderMe();
+      renderUpdateStatus();
+      checkVersion(state.me);
       sendUIState();
       break;
   }
@@ -1434,7 +1437,10 @@ function openSettings() {
   const sel = $('#set-sound');
   sel.replaceChildren(...[...(me.sounds || []), 'off'].map((n) => h('option', { value: n, text: SOUND_LABELS[n] || n })));
   sel.value = me.sound || 'off';
-  $('#set-system').classList.toggle('hidden', !me.autostartAvailable);
+  $('#set-autostart-row').classList.toggle('hidden', !me.autostartAvailable);
+  $('#set-autoupdate-row').classList.toggle('hidden', !me.update?.enabled);
+  $('#set-autoupdate').checked = !!me.update?.auto;
+  renderUpdateStatus();
   $('#set-autostart').checked = !!me.autostart;
   $('#set-autostart-label').textContent = me.os === 'windows' ? 'Start V-Chat when Windows starts' : 'Start V-Chat when I sign in';
   renderBrowserNotify();
@@ -1454,6 +1460,37 @@ function openSettings() {
   $('#set-name').focus();
 }
 
+// ---------------------------------------------------------------- updates
+
+function updateText(u) {
+  if (!u) return '';
+  if (!u.enabled) return `Network updates are off: ${u.reason}.`;
+  switch (u.state) {
+    case 'available':
+      return u.auto ? `Version ${u.target} was found on the network and will be downloaded shortly.`
+        : `Version ${u.target} is available on the network.`;
+    case 'downloading': return `Downloading version ${u.target} from a colleague…`;
+    case 'ready': return `Version ${u.target} is ready; it installs when you are not using V-Chat.`;
+    case 'installing': return `Installing version ${u.target}…`;
+    case 'failed': return `Updating to ${u.target} failed: ${u.error}`;
+  }
+  return `Version ${u.version} is up to date.`;
+}
+
+function renderUpdateStatus() {
+  $('#update-status').textContent = updateText(state.me?.update);
+}
+
+// After a network update the agent restarts; this page then reloads itself
+// so that it runs the new version's UI too.
+function checkVersion(me) {
+  if (state.pageVersion && me.version !== state.pageVersion && !state.reloading) {
+    state.reloading = true;
+    toast(`V-Chat was updated to ${me.version}. Reloading…`, { sticky: true });
+    setTimeout(() => location.reload(), 1500);
+  }
+}
+
 function previewSound(name) {
   if (name && name !== 'off') api(`/api/sounds/${enc(name)}/play`, { method: 'POST' }).catch(() => {});
 }
@@ -1469,6 +1506,7 @@ async function saveSettings(e) {
     readReceipts: $('#set-receipts').checked,
   };
   if (state.me.autostartAvailable) body.autostart = $('#set-autostart').checked;
+  if (state.me.update?.enabled) body.autoUpdate = $('#set-autoupdate').checked;
   try {
     state.me = await api('/api/me', { method: 'PUT', body });
     renderMe();
@@ -1617,6 +1655,10 @@ async function main() {
   } catch {
     return; // locked screen is shown on 401
   }
+  state.pageVersion = state.me.version;
+  const seen = load('vchat.version');
+  if (seen && seen !== state.me.version) toast(`V-Chat was updated to ${state.me.version}`);
+  store('vchat.version', state.me.version);
   renderMe();
   await loadConvs();
   connectEvents();
