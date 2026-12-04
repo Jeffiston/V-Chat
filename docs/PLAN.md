@@ -153,6 +153,31 @@ through the `receipts` table).
   activation callback: clicking it opens the chat (`/auth?t=…&c=<chat>`).
 * Nothing is shown for the chat the user is currently looking at.
 
+### 2.6b LAN only
+
+V-Chat never sends a byte to the internet. The LAN policy (`discovery.LANPolicy`: private,
+loopback and link-local addresses plus `allowedNets`) decides every address it talks to.
+
+* **Discovery:** the socket binds `0.0.0.0` with `SO_REUSEADDR` but joins the multicast
+  group only on interfaces that have a LAN address (joining sends an IGMP report).
+  Multicast (TTL 1) and directed broadcasts go out only on those interfaces.
+  `255.255.255.255` leaves through an interface the OS picks, so it is sent only when
+  every interface is on the LAN. Static peers outside the policy are skipped and logged
+  once. Host names are looked up at most every 10 minutes; IP addresses never are.
+* **P2P client:** dials IP literals only (no DNS), never through a proxy, and refuses
+  addresses outside the policy (`Client.Restrict`).
+* **P2P server:** `LANListener` closes connections from outside the policy as soon as they
+  are accepted, before reading or writing anything. The handler's own check, which is
+  normally unreachable, also closes the connection without a reply.
+* **Web UI:** `127.0.0.1` only, and a CSP of `'self'`, so the page cannot load or send
+  anything elsewhere.
+* Verified by packet capture on an interface whose address is outside the policy:
+  0 packets out (no discovery traffic, IGMP, DNS or static-peer announcements) and
+  0 bytes answered to an outside connection. Before these changes, the same run
+  sent 36 packets and a 205-byte 403 reply.
+* Outside V-Chat's control: the browser's own traffic, links the user clicks, and
+  ranges the user adds with `--allow-net`.
+
 ### 2.7 Data on disk
 
 The default data directory is `%APPDATA%\V-Chat`, `~/.config/V-Chat` or
@@ -398,6 +423,8 @@ Still open from M3:
   nothing to the profile.
 
 ### M4 — Hardening
+- [x] **LAN only, enforced** (see 2.6b): no packet, DNS lookup or reply leaves for
+  non-LAN addresses, from discovery, the P2P client or the P2P server.
 - [ ] TLS between peers with keys pinned to the Ed25519 identity (encryption on the wire)
 - [ ] Encrypt the local database at rest (optional)
 - [ ] Outbox expiry, and a UI for messages that are still undelivered

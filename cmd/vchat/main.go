@@ -244,8 +244,11 @@ func run(o options) error {
 		return err
 	}
 
+	// LAN only: the client connects to nothing else, and the P2P listener
+	// drops connections from anywhere else without answering.
 	allowed := discovery.LANPolicy(settings.AllowedNets)
-	client := p2p.NewClient(id)
+	client := p2p.NewClient(id).Restrict(allowed)
+	p2pLn = p2p.LANListener(p2pLn, allowed, log.Printf)
 	var soundErr sync.Once
 	var upd *update.Updater
 	svc := core.New(core.Options{
@@ -572,9 +575,10 @@ func updateCheck(o options) error {
 	if o.discPort > 0 {
 		settings.DiscoveryPort = o.discPort
 	}
+	allowed := discovery.LANPolicy(append(settings.AllowedNets, o.nets...))
 	upd := update.New(update.Options{
 		Exe: startExe, StageDir: filepath.Join(o.dataDir, "updates"), PublicKey: update.PublisherKey(),
-		Platform: update.Platform(), Fetcher: p2pFetcher{p2p.NewClient(id)}, Logf: log.Printf,
+		Platform: update.Platform(), Fetcher: p2pFetcher{p2p.NewClient(id).Restrict(allowed)}, Logf: log.Printf,
 	})
 	if !upd.Enabled() {
 		log.Printf("update check skipped: %s", upd.Status().Reason)
@@ -584,7 +588,7 @@ func updateCheck(o options) error {
 	defer cancel()
 	disco, err := discovery.New(discovery.Options{
 		Identity: id, Port: settings.DiscoveryPort, Group: settings.MulticastAddr, ListenOnly: true,
-		Allowed: discovery.LANPolicy(append(settings.AllowedNets, o.nets...)), Logf: log.Printf,
+		Allowed: allowed, Logf: log.Printf,
 		Self: func() discovery.Announcement { return discovery.Announcement{} },
 		OnHello: func(seen discovery.Seen) {
 			upd.Observe(update.Peer{ID: seen.ID, Addr: seen.Addr, Port: seen.Port}, seen.Ver, seen.Pkg)

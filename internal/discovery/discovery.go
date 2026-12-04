@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/ipv4"
@@ -113,9 +114,23 @@ type Discovery struct {
 	known  map[string]knownPeer // id -> last accepted announcement
 	joined map[string]bool      // interface names joined to the group
 	denied map[string]bool      // source IPs rejected by the LAN policy (logged once)
+	static map[string]staticAddr
 	kick   chan struct{}
 	lastTS int64
 }
+
+// staticAddr caches the address of a static peer given by host name, so
+// that names are looked up now and then, not with every announcement.
+type staticAddr struct {
+	addr *net.UDPAddr // nil: the lookup failed
+	at   time.Time
+}
+
+// How long a static peer's looked-up address is reused.
+const (
+	staticTTL       = 10 * time.Minute
+	staticFailedTTL = time.Minute
+)
 
 type knownPeer struct {
 	ts   int64
@@ -140,10 +155,13 @@ func New(opts Options) (*Discovery, error) {
 	}
 	group := &net.UDPAddr{IP: gip, Port: opts.Port}
 
-	// ListenMulticastUDP binds 0.0.0.0:port with SO_REUSEADDR, so several
-	// instances on one machine can share the port, and it also receives
-	// broadcast and unicast datagrams sent to the port.
-	recv, err := net.ListenMulticastUDP("udp4", nil, group)
+	// Bind 0.0.0.0:port with SO_REUSEADDR, so several instances on one
+	// machine can share the port; this socket also receives broadcast and
+	// unicast datagrams sent to the port. This is what net.ListenMulticastUDP
+	// does, except that it would also join the group on an interface the OS
+	// picks (sending an IGMP report there, LAN or not): joinAll joins the
+	// group on LAN interfaces only.
+	recv, err := listenShared(opts.Port)
 	if err != nil {
 		return nil, fmt.Errorf("discovery listen on udp/%d: %w", opts.Port, err)
 	}
@@ -162,12 +180,30 @@ func New(opts Options) (*Discovery, error) {
 		known:  map[string]knownPeer{},
 		joined: map[string]bool{},
 		denied: map[string]bool{},
+		static: map[string]staticAddr{},
 		kick:   make(chan struct{}, 1),
 	}
 	_ = d.sendPC.SetMulticastTTL(1)         // never leave the local network segment
 	_ = d.sendPC.SetMulticastLoopback(true) // let other instances on this host hear us
 	d.joinAll()
 	return d, nil
+}
+
+// listenShared opens a UDP socket on 0.0.0.0:port that other processes can
+// open as well.
+func listenShared(port int) (*net.UDPConn, error) {
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) { serr = reuseAddr(fd) }); err != nil {
+			return err
+		}
+		return serr
+	}}
+	pc, err := lc.ListenPacket(context.Background(), "udp4", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
+	if err != nil {
+		return nil, err
+	}
+	return pc.(*net.UDPConn), nil
 }
 
 // Run announces periodically and processes incoming datagrams until ctx ends.
@@ -217,8 +253,8 @@ func (d *Discovery) joinAll() {
 	}
 	for i := range ifs {
 		ifi := &ifs[i]
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagMulticast == 0 {
-			continue
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagMulticast == 0 || !d.onLAN(ifi) {
+			continue // joining sends an IGMP report: only on the LAN
 		}
 		d.mu.Lock()
 		done := d.joined[ifi.Name]
@@ -266,11 +302,24 @@ func (d *Discovery) announce(t string) {
 		_, _ = d.send.WriteToUDP(pkt, addr)
 	}
 
-	// Multicast on every multicast-capable interface.
+	// Everything below stays on the LAN: datagrams only leave through
+	// interfaces with an address the LAN policy accepts, and only to such
+	// addresses (multicast with TTL 1 and broadcasts are never routed).
 	ifs, _ := net.Interfaces()
+	offLAN := false // some interface has only addresses outside the LAN
 	for i := range ifs {
 		ifi := &ifs[i]
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagMulticast == 0 {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 || len(ipv4Nets(ifi)) == 0 {
+			continue
+		}
+		if !d.onLAN(ifi) {
+			offLAN = true
+		}
+	}
+	// Multicast on every multicast-capable LAN interface.
+	for i := range ifs {
+		ifi := &ifs[i]
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagMulticast == 0 || !d.onLAN(ifi) {
 			continue
 		}
 		if err := d.sendPC.SetMulticastInterface(ifi); err != nil {
@@ -278,11 +327,15 @@ func (d *Discovery) announce(t string) {
 		}
 		_, _ = d.sendPC.WriteTo(pkt, nil, d.group)
 	}
-	// Directed broadcast for every IPv4 subnet.
-	for _, b := range broadcastAddrs() {
+	// Directed broadcast for every LAN subnet.
+	for _, b := range broadcastAddrs(d.opts.Allowed) {
 		to(&net.UDPAddr{IP: b, Port: d.opts.Port})
 	}
-	to(&net.UDPAddr{IP: net.IPv4bcast, Port: d.opts.Port})
+	// 255.255.255.255 leaves through an interface the OS picks: send it only
+	// when every interface is on the LAN.
+	if !offLAN {
+		to(&net.UDPAddr{IP: net.IPv4bcast, Port: d.opts.Port})
+	}
 	if d.opts.LoopbackOK {
 		to(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: d.opts.Port})
 	}
@@ -294,16 +347,81 @@ func (d *Discovery) announce(t string) {
 	}
 }
 
+// resolveStatic returns the address of a static peer, or nil if it cannot
+// be found or is outside the LAN policy. IP addresses are used as they are;
+// host names are looked up at most every staticTTL.
 func (d *Discovery) resolveStatic(hostport string) *net.UDPAddr {
-	host, port := hostport, strconv.Itoa(d.opts.Port)
-	if h, p, err := net.SplitHostPort(hostport); err == nil {
+	host, port := strings.TrimSpace(hostport), strconv.Itoa(d.opts.Port)
+	if h, p, err := net.SplitHostPort(host); err == nil {
 		host, port = h, p
 	}
-	addr, err := net.ResolveUDPAddr("udp4", net.JoinHostPort(host, port))
-	if err != nil {
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum <= 0 || portNum > 65535 {
+		return nil
+	}
+	var addr *net.UDPAddr
+	if ip := net.ParseIP(host).To4(); ip != nil {
+		addr = &net.UDPAddr{IP: ip, Port: portNum} // no lookup needed
+	} else {
+		d.mu.Lock()
+		c, ok := d.static[hostport]
+		d.mu.Unlock()
+		fresh := ok && ((c.addr != nil && time.Since(c.at) < staticTTL) || (c.addr == nil && time.Since(c.at) < staticFailedTTL))
+		if fresh {
+			addr = c.addr
+		} else {
+			addr, err = net.ResolveUDPAddr("udp4", net.JoinHostPort(host, port))
+			if err != nil {
+				addr = nil
+			}
+			d.mu.Lock()
+			d.static[hostport] = staticAddr{addr: addr, at: time.Now()}
+			d.mu.Unlock()
+		}
+	}
+	if addr == nil {
+		return nil
+	}
+	if !d.opts.Allowed(addr.IP) {
+		d.mu.Lock()
+		first := !d.denied[addr.IP.String()]
+		d.denied[addr.IP.String()] = true
+		d.mu.Unlock()
+		if first {
+			d.opts.Logf("discovery: not announcing to static peer %s (%s): not a private LAN address (allow it with --allow-net or \"allowedNets\" in config.json)", hostport, addr.IP)
+		}
 		return nil
 	}
 	return addr
+}
+
+// onLAN reports whether ifi has an IPv4 address that the LAN policy accepts.
+func (d *Discovery) onLAN(ifi *net.Interface) bool {
+	for _, n := range ipv4Nets(ifi) {
+		if d.opts.Allowed(n.IP) {
+			return true
+		}
+	}
+	return false
+}
+
+// ipv4Nets returns the IPv4 networks configured on ifi.
+func ipv4Nets(ifi *net.Interface) []*net.IPNet {
+	addrs, err := ifi.Addrs()
+	if err != nil {
+		return nil
+	}
+	var out []*net.IPNet
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if ip4 := ipn.IP.To4(); ip4 != nil && len(ipn.Mask) == net.IPv4len {
+			out = append(out, &net.IPNet{IP: ip4, Mask: ipn.Mask})
+		}
+	}
+	return out
 }
 
 func (d *Discovery) readLoop() {
@@ -375,35 +493,34 @@ func (d *Discovery) handle(pkt []byte, src *net.UDPAddr) {
 }
 
 // broadcastAddrs returns the directed broadcast address of each IPv4 subnet
-// on the up, non-loopback interfaces.
-func broadcastAddrs() []net.IP {
+// on the up, non-loopback interfaces whose address allowed accepts.
+func broadcastAddrs(allowed func(net.IP) bool) []net.IP {
 	var out []net.IP
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	for _, ifi := range ifs {
+	for i := range ifs {
+		ifi := &ifs[i]
 		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagBroadcast == 0 || ifi.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		addrs, _ := ifi.Addrs()
-		for _, a := range addrs {
-			ipn, ok := a.(*net.IPNet)
-			if !ok {
+		for _, n := range ipv4Nets(ifi) {
+			if !allowed(n.IP) {
 				continue
 			}
-			ip4 := ipn.IP.To4()
-			if ip4 == nil || len(ipn.Mask) != net.IPv4len {
-				continue
-			}
-			b := make(net.IP, net.IPv4len)
-			for i := range ip4 {
-				b[i] = ip4[i] | ^ipn.Mask[i]
-			}
-			out = append(out, b)
+			out = append(out, directedBroadcast(n))
 		}
 	}
 	return out
+}
+
+func directedBroadcast(n *net.IPNet) net.IP {
+	b := make(net.IP, net.IPv4len)
+	for i := range b {
+		b[i] = n.IP[i] | ^n.Mask[i]
+	}
+	return b
 }
 
 // LocalIPv4s returns the non-loopback IPv4 addresses of this machine.

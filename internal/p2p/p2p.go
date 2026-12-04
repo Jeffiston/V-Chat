@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/Jeffiston/V-Chat/internal/identity"
@@ -124,8 +125,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
 	if s.allowed != nil && !s.allowed(ip) {
-		http.Error(w, "forbidden: not a LAN address", http.StatusForbidden)
-		return
+		// Normally unreachable: LANListener already dropped the connection.
+		// Answer nothing, not even an error page.
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				conn.Close()
+				return
+			}
+		}
+		panic(http.ErrAbortHandler)
 	}
 	switch {
 	case r.URL.Path == PathHello && r.Method == http.MethodGet:
@@ -255,22 +263,96 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, f)
 }
 
-// Client sends signed requests to peers.
-type Client struct {
-	id *identity.Identity
-	hc *http.Client
+// LANListener wraps ln so that connections from addresses that allowed
+// rejects are closed as soon as they are accepted, before a single byte is
+// read or written: hosts outside the LAN get no answer at all.
+func LANListener(ln net.Listener, allowed func(net.IP) bool, logf func(string, ...any)) net.Listener {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return &lanListener{Listener: ln, allowed: allowed, logf: logf, denied: map[string]bool{}}
 }
 
-// NewClient creates a client. LAN traffic never goes through an HTTP proxy.
+type lanListener struct {
+	net.Listener
+	allowed func(net.IP) bool
+	logf    func(string, ...any)
+	mu      sync.Mutex
+	denied  map[string]bool // logged once per address
+}
+
+func (l *lanListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		var ip net.IP
+		if a, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+			ip = a.IP
+		}
+		if ip != nil && l.allowed(ip) {
+			return conn, nil
+		}
+		conn.Close()
+		l.mu.Lock()
+		first := !l.denied[ip.String()] && len(l.denied) < 1000
+		if first {
+			l.denied[ip.String()] = true
+		}
+		l.mu.Unlock()
+		if first {
+			l.logf("p2p: dropped a connection from %s: not a LAN address", ip)
+		}
+	}
+}
+
+// ErrNotLAN is returned when the client is asked to connect to an address
+// outside the LAN policy.
+var ErrNotLAN = errors.New("not a LAN address")
+
+// Client sends signed requests to peers.
+type Client struct {
+	id      *identity.Identity
+	hc      *http.Client
+	allowed func(net.IP) bool // nil: any IP address
+}
+
+// NewClient creates a client. LAN traffic never goes through an HTTP proxy,
+// and the client only connects to IP addresses, never to host names, so it
+// makes no DNS queries.
 func NewClient(id *identity.Identity) *Client {
+	c := &Client{id: id}
+	dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ip := net.ParseIP(host)
+			if ip == nil {
+				return nil, fmt.Errorf("p2p: %s: %w (host names are not used)", host, ErrNotLAN)
+			}
+			if c.allowed != nil && !c.allowed(ip) {
+				return nil, fmt.Errorf("p2p: %s: %w", host, ErrNotLAN)
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
 		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       60 * time.Second,
 		MaxIdleConnsPerHost:   2,
 	}
-	return &Client{id: id, hc: &http.Client{Transport: tr}}
+	c.hc = &http.Client{Transport: tr}
+	return c
+}
+
+// Restrict makes the client refuse to connect to any address that allowed
+// rejects (the LAN policy). Call it before the client is used. It returns c.
+func (c *Client) Restrict(allowed func(net.IP) bool) *Client {
+	c.allowed = allowed
+	return c
 }
 
 func (c *Client) do(ctx context.Context, method, addr string, port int, to, path string, body io.Reader, size int64, bodyHash string) (*http.Response, error) {
