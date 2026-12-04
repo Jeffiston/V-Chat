@@ -2,3 +2,4 @@
 # Create the key pair with:  go run ./cmd/vchat-release keygen <private-key-file>
 # Builds only install network updates signed with the matching private key.
 # While this file holds no key, network updates are switched off.
+n7gYV4jslM2dg1lKJomqm/5+1Ct/tX5mlQTiDsrPMjk=
