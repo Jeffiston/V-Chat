@@ -1758,6 +1758,7 @@ function openSettings() {
     ['LAN address', me.addrs.join(', ') || '—'],
     ['P2P port', String(me.p2pPort)],
   ];
+  if (me.dataDir) rows.push(['Data folder', me.portable ? `${me.dataDir} (portable)` : me.dataDir]);
   $('#about').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]));
   $('#dlg-settings').showModal();
   $('#set-name').focus();

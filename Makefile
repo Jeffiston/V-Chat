@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/Jeffiston/V-Chat/internal/core.Version=$(VERSION)
 PKG     := ./cmd/vchat
 
-.PHONY: build run test vet winres windows sign linux mac dist clean
+.PHONY: build run test vet winres windows sign portable linux mac dist clean
 
 ## build: build for the current OS into dist/
 build:
@@ -30,6 +30,11 @@ windows: winres
 ## sign: sign the Windows build for network updates (make sign VERSION=0.4.0 KEY=path/to/key)
 sign:
 	go run ./cmd/vchat-release sign -key $(KEY) -version $(VERSION) -platform windows-amd64 dist/vchat-windows-amd64.exe
+
+## portable: zip the Windows build (and its .sig, if signed) as a portable folder
+##           make windows && make sign VERSION=0.4.0 KEY=... && make portable
+portable:
+	go run ./cmd/vchat-release portable -out dist/V-Chat-portable-windows-amd64.zip -name vchat.exe dist/vchat-windows-amd64.exe
 
 ## linux: Linux 64-bit build
 linux:

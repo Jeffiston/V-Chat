@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag like v0.4.0 to publish a GitHub release with the Windows
-# installer, the portable Windows .exe and Linux/macOS binaries.
+# installer, the portable Windows zip and Linux/macOS binaries.
 #
 # If the repository secret VCHAT_RELEASE_KEY holds the publisher's private
 # key (the contents of the file made by "vchat-release keygen"), every
@@ -50,15 +50,17 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc "/DAppVersion=$env:VERSION" "/DSourceExe=..\dist\vchat.exe" installer\vchat.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item dist\vchat.exe "dist\vchat-$env:VERSION-windows-amd64-portable.exe"
-          if (Test-Path dist\vchat.exe.sig) { Copy-Item dist\vchat.exe.sig "dist\vchat-$env:VERSION-windows-amd64-portable.exe.sig" }
+      # One folder with vchat.exe, its signature and the portable marker:
+      # data stays in that folder and the copy updates itself over the LAN.
+      - name: Build portable zip
+        shell: bash
+        run: go run ./cmd/vchat-release portable -out "dist/V-Chat-$VERSION-portable-windows-amd64.zip" dist/vchat.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: |
             dist/V-Chat-Setup-*.exe
-            dist/vchat-*-portable.exe
-            dist/vchat-*-portable.exe.sig
+            dist/V-Chat-*-portable-windows-amd64.zip
 
   linux:
     runs-on: ubuntu-latest

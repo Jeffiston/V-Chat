@@ -67,6 +67,59 @@ func DefaultDataDir() string {
 	return "V-Chat-data"
 }
 
+// PortableMarker is the file that makes a copy of V-Chat portable. With this
+// file next to the program, V-Chat keeps everything (chats, identity,
+// settings, log) in a "data" folder beside the program instead of the user
+// profile, so the whole folder can live on a USB stick or a share and be moved.
+const PortableMarker = "vchat-portable.txt"
+
+// PortableDataFolder is the folder, next to the program, that holds a
+// portable copy's data.
+const PortableDataFolder = "data"
+
+// PortableMarkerText is the content written to PortableMarker in the
+// portable package.
+const PortableMarkerText = `V-Chat portable
+
+Because this file is here, V-Chat keeps all of its data (chats, files,
+your identity and settings) in the "data" folder next to vchat.exe,
+not in your user profile. Keep the whole folder together: you can move
+it, or run it from a USB stick.
+
+Network updates replace vchat.exe in this folder, so the folder must
+be writable, and vchat.exe.sig must stay next to vchat.exe.
+
+Delete this file to make V-Chat use your user profile instead
+(%APPDATA%\V-Chat on Windows).
+`
+
+// PortableDataDir returns the data folder of a portable copy, and whether
+// the program at exe is one (a PortableMarker file sits next to it).
+func PortableDataDir(exe string) (string, bool) {
+	if exe == "" {
+		return "", false
+	}
+	dir := filepath.Dir(exe)
+	if info, err := os.Stat(filepath.Join(dir, PortableMarker)); err != nil || info.IsDir() {
+		return "", false
+	}
+	return filepath.Join(dir, PortableDataFolder), true
+}
+
+// Writable reports whether files can be created in dir, creating it if needed.
+func Writable(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".write-test-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	f.Close()
+	return os.Remove(name)
+}
+
 // DefaultName guesses a display name from the OS user account.
 func DefaultName() string {
 	if u, err := user.Current(); err == nil {

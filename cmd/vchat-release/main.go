@@ -4,6 +4,7 @@
 //	vchat-release keygen <private-key-file>
 //	vchat-release sign -key <private-key-file> -version 0.4.0 [-platform windows-amd64] <exe>
 //	vchat-release verify <exe>
+//	vchat-release portable [-out V-Chat-portable.zip] <exe>
 //
 // Keep the private key file secret and outside the repository: whoever has
 // it can publish updates to every V-Chat on the network.
@@ -36,6 +37,8 @@ func main() {
 		err = sign(os.Args[2:])
 	case "verify":
 		err = verify(os.Args[2:])
+	case "portable":
+		err = portable(os.Args[2:])
 	default:
 		usage()
 	}
@@ -49,7 +52,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   vchat-release keygen <private-key-file>
   vchat-release sign -key <private-key-file> -version <x.y.z> [-platform windows-amd64] <exe>
-  vchat-release verify <exe>`)
+  vchat-release verify <exe>
+  vchat-release portable [-out <zip>] [-folder V-Chat] [-name vchat.exe] <exe>`)
 	os.Exit(2)
 }
 
