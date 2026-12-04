@@ -68,7 +68,14 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc "/DAppVersion=0.0.0-ci" "/DSourceExe=..\dist\vchat.exe" installer\vchat.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build portable zip
+        shell: bash
+        run: go run ./cmd/vchat-release portable -out dist/V-Chat-portable-windows-amd64.zip dist/vchat.exe
       - uses: actions/upload-artifact@v4
         with:
           name: vchat-windows-installer
           path: dist/V-Chat-Setup-*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vchat-windows-portable
+          path: dist/V-Chat-portable-windows-amd64.zip

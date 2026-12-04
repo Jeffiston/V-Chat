@@ -62,6 +62,10 @@ type options struct {
 	autostart                 string // "on", "off" or ""
 	peers, nets               []string
 	updateCheck               time.Duration // installer: look for a newer version on the LAN, then exit
+
+	defaultData string // the data directory this copy uses when started without --data
+	portable    bool   // the data lives next to the program
+	dataNote    string // why a portable copy uses the user profile after all
 }
 
 // startExe is the program's path, taken at startup: once an update renames
@@ -72,7 +76,12 @@ func main() {
 	startExe = executablePath()
 	var o options
 	var version bool
-	flag.StringVar(&o.dataDir, "data", config.DefaultDataDir(), "data directory")
+	portableDir, portable := config.PortableDataDir(startExe)
+	o.defaultData = config.DefaultDataDir()
+	if portable {
+		o.defaultData = portableDir
+	}
+	flag.StringVar(&o.dataDir, "data", o.defaultData, "data directory (default: the \"data\" folder next to a portable copy, else the user profile)")
 	flag.StringVar(&o.name, "name", "", "set your display name (saved)")
 	flag.IntVar(&o.uiPort, "ui-port", 0, "port of the local web UI (default 47800)")
 	flag.IntVar(&o.p2pPort, "p2p-port", 0, "TCP port for peer-to-peer messages (default 47801)")
@@ -88,6 +97,15 @@ func main() {
 	if version {
 		fmt.Println("V-Chat", core.Version)
 		return
+	}
+	if portable && sameDir(o.dataDir, portableDir) {
+		if err := config.Writable(portableDir); err != nil {
+			// e.g. a read-only share: still run, with the data in the profile.
+			o.dataDir = config.DefaultDataDir()
+			o.dataNote = fmt.Sprintf("portable copy, but its data folder %s cannot be written (%v); using %s instead", portableDir, err, o.dataDir)
+		} else {
+			o.portable = true
+		}
 	}
 	if o.autostart != "" && o.autostart != "on" && o.autostart != "off" {
 		fmt.Fprintln(os.Stderr, "--autostart must be on or off")
@@ -115,6 +133,9 @@ func run(o options) error {
 	}
 	closeLog := setupLog(dataDir)
 	defer closeLog()
+	if o.dataNote != "" {
+		log.Printf("%s", o.dataNote)
+	}
 
 	cfg, err := config.Load(dataDir)
 	if err != nil {
@@ -151,9 +172,10 @@ func run(o options) error {
 	}
 
 	// Starting at sign-in runs this same binary in the background with the
-	// same data directory.
+	// same data directory. A portable copy finds its data by itself, so its
+	// folder can be moved (or its drive letter change) without breaking that.
 	autoArgs := []string{"--background"}
-	if filepath.Clean(dataDir) != filepath.Clean(config.DefaultDataDir()) {
+	if !sameDir(dataDir, o.defaultData) {
 		if abs, err := filepath.Abs(dataDir); err == nil {
 			autoArgs = append(autoArgs, "--data", abs)
 		}
@@ -228,7 +250,7 @@ func run(o options) error {
 	var upd *update.Updater
 	svc := core.New(core.Options{
 		Config: cfg, Identity: id, Store: st, Blobs: blobs, Client: client,
-		P2PPort: actualP2PPort, Autostart: auto, Logf: log.Printf,
+		P2PPort: actualP2PPort, Autostart: auto, Portable: o.portable, Logf: log.Printf,
 		UpdateStatus: func() any { return upd.Status() },
 		PlaySound: func(name string) {
 			if err := sound.Play(name); err != nil {
@@ -315,6 +337,9 @@ func run(o options) error {
 
 	open := func() { show("") }
 	log.Printf("V-Chat %s started as %q (id %s)", core.Version, settings.Name, id.ID)
+	if o.portable {
+		log.Printf("portable: data in %s", dataDir)
+	}
 	log.Printf("chat window: %s", url)
 	log.Printf("LAN: p2p tcp/%d, discovery udp/%d, addresses %v", actualP2PPort, settings.DiscoveryPort, discovery.LocalIPv4s())
 
@@ -398,6 +423,23 @@ func pendingRestart() string {
 	restartMu.Lock()
 	defer restartMu.Unlock()
 	return restartTo
+}
+
+// sameDir reports whether two paths name the same directory.
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if x, err := filepath.Abs(a); err == nil {
+		a = x
+	}
+	if x, err := filepath.Abs(b); err == nil {
+		b = x
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func executablePath() string {

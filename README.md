@@ -91,8 +91,21 @@ Other PCs **do not need Go**. Pick one of these:
   - Get it from the repository's **Releases** page, or from the `vchat-windows-installer`
     artifact of the latest **Actions → CI** run.
   - IT can deploy it silently: `V-Chat-Setup-<version>.exe /VERYSILENT /TASKS="autostart"`
-- **Portable:** copy `vchat.exe` to the PC and run it. When the Windows Firewall asks,
-  allow it on **Private networks**. You can switch on "Start with Windows" from the tray menu.
+- **Portable (no installation):** unzip `V-Chat-<version>-portable-windows-amd64.zip`
+  anywhere you can write to (your desktop, a USB stick, a shared folder) and run
+  `V-Chat\vchat.exe`.
+  - Your chats, files, identity and settings stay in the `V-Chat\data` folder next to the
+    program, not in your user profile. Move or copy the whole folder and they come along.
+  - It **updates itself** over the network like an installed copy, replacing `vchat.exe` in
+    that folder. Keep `vchat.exe.sig` beside `vchat.exe`, because without it network
+    updates are off.
+  - The file `vchat-portable.txt` is what makes the copy portable. Put an empty file with
+    that name next to any `vchat.exe` to make it portable, or delete it to use
+    `%APPDATA%\V-Chat` instead.
+  - When the Windows Firewall asks, allow V-Chat on **Private networks**. "Start with
+    Windows" in the tray menu works for portable copies too.
+  - Get it from the **Releases** page, or from the `vchat-windows-portable` artifact of
+    the latest **Actions → CI** run.
 - **Linux / macOS:** run the `vchat` binary for your platform.
 
 On start, the chat window opens in your browser (an Edge or Chrome "app window" if
@@ -110,7 +123,7 @@ Your display name defaults to your OS account name. Change it, and the other opt
 
 Update **one** PC and the rest follow, without internet.
 
-- **Spreading:**
+- **Spreading** (installed and portable copies alike):
   - Each V-Chat announces its version.
   - When it sees a colleague running a **newer signed release**, it downloads the program
     from that colleague, checks your signature, swaps itself in and restarts. The open
@@ -139,7 +152,7 @@ go run ./cmd/vchat-release keygen D:\Keys\vchat-release.key
 **Each release:**
 
 1. Raise the version number.
-2. Build and sign. This creates `vchat.exe` plus `vchat.exe.sig`; always keep them together:
+2. Build and sign. This creates `vchat.exe` plus `vchat.exe.sig`. Always keep them together:
 
 ```bash
 go generate ./cmd/vchat
@@ -149,6 +162,12 @@ go build -ldflags "-H=windowsgui -X github.com/Jeffiston/V-Chat/internal/core.Ve
 ```
 ```bash
 go run ./cmd/vchat-release sign -key D:\Keys\vchat-release.key -version 0.4.0 vchat.exe
+```
+
+Optionally, pack the signed program as the portable zip:
+
+```bash
+go run ./cmd/vchat-release portable -out V-Chat-0.4.0-portable-windows-amd64.zip vchat.exe
 ```
 
 3. Install it on one PC, with the installer or by copying both files. The other PCs update
@@ -193,7 +212,8 @@ vchat [options]
   --autostart on|off     start V-Chat when you sign in (saved)
   --peer HOST[:PORT]     also announce to this host, for routed or VLAN networks (repeatable)
   --allow-net CIDR       accept peers from a non-private range, e.g. 100.64.0.0/10 (repeatable)
-  --data DIR             data directory (default: %APPDATA%\V-Chat, ~/.config/V-Chat, …)
+  --data DIR             data directory (default: the data folder next to a portable copy,
+                         else %APPDATA%\V-Chat, ~/.config/V-Chat, …)
   --ui-port N            local web UI port (default 47800)
   --p2p-port N           peer-to-peer TCP port (default 47801)
   --discovery-port N     discovery UDP port (default 47802)
@@ -234,6 +254,7 @@ Requires Go 1.24+. No C compiler is needed for Windows or Linux.
 make test       # run the tests (race detector on)
 make build      # binary for this OS in dist/
 make windows    # dist/vchat-windows-amd64.exe (GUI subsystem, icon and version info)
+make portable   # dist/V-Chat-portable-windows-amd64.zip from that build (after make sign, if signing)
 make linux      # dist/vchat-linux-amd64
 make mac        # run on a Mac (the macOS tray needs cgo)
 ```
@@ -250,9 +271,9 @@ go build -ldflags "-H=windowsgui" -o vchat.exe .\cmd\vchat
 The first command is optional; it embeds the icon and version info.
 
 - **CI** (`.github/workflows/ci.yml`) runs the tests and uploads Windows, Linux and macOS
-  binaries and the Windows installer as build artifacts.
+  binaries, the Windows installer and the portable zip as build artifacts.
 - **Releases** (`.github/workflows/release.yml`): push a version tag and GitHub builds
-  the installer, the portable `.exe` and the Linux/macOS binaries, and publishes them as a
+  the installer, the portable zip and the Linux/macOS binaries, and publishes them as a
   release:
 
 ```bash
@@ -262,13 +283,18 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-- **End-to-end test**: `scripts/e2e/run.sh` starts three real agents and drives their
-  web UIs with Playwright (needs Node.js and Playwright).
+- **End-to-end tests**:
+  - `scripts/e2e/run.sh` starts three real agents and drives their web UIs with
+    Playwright (needs Node.js and Playwright).
+  - `scripts/e2e/update.sh` checks network updates with real signed builds: a running copy,
+    the installer's check, and an unzipped portable copy that must update itself in place
+    and keep its data in its own folder.
 
 ### Project layout
 
 ```
 cmd/vchat/           entry point: flags, wiring, single-instance check, browser launcher
+cmd/vchat-release/   release tool: signing key, signing, verifying, portable zip
 internal/core/       service: presence, messaging, groups, outbox (store-and-forward)
 internal/discovery/  signed UDP multicast/broadcast announcements
 internal/p2p/        signed HTTP transport between peers (envelopes and file blobs)

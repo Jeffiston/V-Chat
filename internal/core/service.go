@@ -55,6 +55,8 @@ type Options struct {
 	Client    *p2p.Client
 	P2PPort   int
 	Autostart Autostarter // nil if starting at sign-in is not available
+	// Portable: this copy keeps its data next to the program.
+	Portable bool
 	// EditWindow overrides DefaultEditWindow (tests).
 	EditWindow time.Duration
 	// NotifyCooldown overrides DefaultNotifyCooldown (tests).
@@ -76,6 +78,7 @@ type Service struct {
 	client       *p2p.Client
 	p2pPort      int
 	autostart    Autostarter
+	portable     bool
 	playSound    func(string)
 	updateStatus func() any
 	editWindow   time.Duration
@@ -154,6 +157,7 @@ func New(o Options) *Service {
 		client:       o.Client,
 		p2pPort:      o.P2PPort,
 		autostart:    o.Autostart,
+		portable:     o.Portable,
 		playSound:    o.PlaySound,
 		editWindow:   o.EditWindow,
 		updateStatus: o.UpdateStatus,
@@ -465,6 +469,10 @@ type Me struct {
 	// is false when it cannot be configured (e.g. a "go run" build).
 	Autostart          bool `json:"autostart"`
 	AutostartAvailable bool `json:"autostartAvailable"`
+	// Portable: the data lives next to the program (DataDir), not in the
+	// user profile.
+	Portable bool   `json:"portable"`
+	DataDir  string `json:"dataDir"`
 }
 
 // Me returns information about the local user.
@@ -477,7 +485,7 @@ func (s *Service) Me() Me {
 		ReadReceipts: c.ReadReceipts, MaxFileMB: c.MaxFileMB, InactiveDays: InactiveDays,
 		EditWindowMin:    int(s.editWindow / time.Minute),
 		PersistentNotify: c.PersistentNotify, Sound: c.Sound, Sounds: sound.Names, DonateURL: DonateURL,
-		EmojiSuggest: c.EmojiSuggest,
+		EmojiSuggest: c.EmojiSuggest, Portable: s.portable, DataDir: s.cfg.DataDir,
 	}
 	if c.DonateURL != "" {
 		me.DonateURL = c.DonateURL
