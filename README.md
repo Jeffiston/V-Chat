@@ -72,6 +72,20 @@ when a new message arrives.
   - Messages travel directly between the two computers.
   - Every message is signed with the sender's Ed25519 key, so nobody can impersonate a colleague.
   - The UI listens on `127.0.0.1` only.
+- **LAN only: nothing goes to the internet.** V-Chat has no server, account, telemetry or
+  update site to contact. Every byte it sends goes to a private LAN address (RFC 1918,
+  link-local or loopback), plus any range you add with `--allow-net`.
+  - Announcements leave only through network adapters that have a LAN address, and never
+    go to a `--peer` address outside the LAN.
+  - It connects only to LAN addresses, by IP address, so it makes no DNS lookups. The one
+    exception is a `--peer` given as a host name, which is looked up at most every
+    10 minutes. Use IP addresses to avoid even that.
+  - Connections from outside the LAN are closed at once, without a single byte of reply.
+  - The chat page may only talk to V-Chat itself (Content-Security-Policy), so it cannot
+    load anything from the internet either.
+  - The browser that shows the chat window is a separate program with its own internet
+    traffic (updates, sync, safe-browsing checks). Links in messages open only when you
+    click them.
 
 | Replies, reactions, ○ read marks | Unread divider, pins | Settings |
 |---|---|---|
@@ -239,7 +253,7 @@ coffee" link in Settings → About. The link is hidden while it is empty.
 | Problem | Fix |
 |---------|-----|
 | Nobody shows up | Allow `vchat` through the firewall on private networks: TCP 47801 and UDP 47802 inbound. On Windows, as administrator: `netsh advfirewall firewall add rule name="V-Chat" dir=in action=allow program="C:\path\to\vchat.exe" profile=private` |
-| Colleagues on another subnet or VLAN don't show up | Broadcast and multicast don't cross routers. Start with `--peer <their-ip>`, or add their IPs to `staticPeers`. It is enough for one side to know the other. |
+| Colleagues on another subnet or VLAN don't show up | Broadcast and multicast don't cross routers. Start with `--peer <their-ip>`, or add their IPs to `staticPeers`. It is enough for one side to know the other. Peers outside the private ranges also need `--allow-net`. |
 | The log says "not a private LAN address" | Your network uses a non-RFC 1918 range. Add it with `--allow-net 100.64.0.0/10`, or set `allowedNets`. |
 | No tray icon on GNOME | Install the "AppIndicator and KStatusNotifierItem Support" extension. V-Chat keeps working, and running `vchat` again reopens the window. |
 | "This browser window is not signed in" | Open V-Chat from the tray, or run `vchat` again. The UI is protected by a per-install token. |

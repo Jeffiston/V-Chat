@@ -90,3 +90,55 @@ func mustJSON(v any) []byte {
 	}
 	return b
 }
+
+func TestStaticPeersStayOnTheLAN(t *testing.T) {
+	var logged []string
+	d := &Discovery{
+		opts:   Options{Port: 47802, Allowed: LANPolicy(nil), Logf: func(f string, a ...any) { logged = append(logged, f) }},
+		denied: map[string]bool{}, static: map[string]staticAddr{},
+	}
+	if a := d.resolveStatic("192.168.1.20"); a == nil || a.String() != "192.168.1.20:47802" {
+		t.Fatalf("private address: got %v", a)
+	}
+	if a := d.resolveStatic("10.0.0.5:5000"); a == nil || a.String() != "10.0.0.5:5000" {
+		t.Fatalf("private address with port: got %v", a)
+	}
+	if a := d.resolveStatic("8.8.8.8"); a != nil {
+		t.Fatalf("public address used as a static peer: %v", a)
+	}
+	if len(logged) != 1 {
+		t.Fatalf("refusing a public static peer should be logged once, got %d", len(logged))
+	}
+	if a := d.resolveStatic("10.0.0.5:99999"); a != nil {
+		t.Fatalf("bad port accepted: %v", a)
+	}
+	if len(d.static) != 0 {
+		t.Fatal("IP addresses should not be looked up or cached")
+	}
+
+	// Names are looked up once and then reused.
+	if a := d.resolveStatic("localhost"); a == nil || !a.IP.IsLoopback() {
+		t.Fatalf("localhost: got %v", a)
+	}
+	first := d.static["localhost"].at
+	if a := d.resolveStatic("localhost"); a == nil || d.static["localhost"].at != first {
+		t.Fatal("the name was looked up again instead of reusing the cached address")
+	}
+
+	// With --allow-net, a non-private range is accepted.
+	d.opts.Allowed = LANPolicy([]string{"100.64.0.0/10"})
+	if a := d.resolveStatic("100.64.1.2"); a == nil {
+		t.Fatal("allowed extra range refused")
+	}
+}
+
+func TestDirectedBroadcast(t *testing.T) {
+	_, n, _ := net.ParseCIDR("192.168.10.0/24")
+	n.IP = net.IPv4(192, 168, 10, 7).To4()
+	if got := directedBroadcast(n).String(); got != "192.168.10.255" {
+		t.Fatalf("got %s", got)
+	}
+	if got := broadcastAddrs(func(net.IP) bool { return false }); len(got) != 0 {
+		t.Fatalf("broadcasts sent with every address outside the LAN: %v", got)
+	}
+}
