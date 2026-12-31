@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.4.0 to publish a GitHub release with the Windows
+# Push a tag like v0.4.1 to publish a GitHub release with the Windows
 # installer, the portable Windows zip and Linux/macOS binaries.
 #
 # If the repository secret VCHAT_RELEASE_KEY holds the publisher's private

@@ -27,12 +27,12 @@ winres:
 windows: winres
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS) -H=windowsgui" -o dist/vchat-windows-amd64.exe $(PKG)
 
-## sign: sign the Windows build for network updates (make sign VERSION=0.4.0 KEY=path/to/key)
+## sign: sign the Windows build for network updates (make sign VERSION=0.4.1 KEY=path/to/key)
 sign:
 	go run ./cmd/vchat-release sign -key $(KEY) -version $(VERSION) -platform windows-amd64 dist/vchat-windows-amd64.exe
 
 ## portable: zip the Windows build (and its .sig, if signed) as a portable folder
-##           make windows && make sign VERSION=0.4.0 KEY=... && make portable
+##           make windows && make sign VERSION=0.4.1 KEY=... && make portable
 portable:
 	go run ./cmd/vchat-release portable -out dist/V-Chat-portable-windows-amd64.zip -name vchat.exe dist/vchat-windows-amd64.exe
 
