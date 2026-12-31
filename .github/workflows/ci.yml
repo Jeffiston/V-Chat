@@ -56,26 +56,23 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Build vchat.exe with resources
-        shell: bash
-        run: |
-          go generate ./cmd/vchat
-          go build -ldflags "-s -w -H=windowsgui" -o dist/vchat.exe ./cmd/vchat
-      - name: Build installer
+      - name: Install Inno Setup
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc "/DAppVersion=0.0.0-ci" "/DSourceExe=..\dist\vchat.exe" installer\vchat.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build portable zip
-        shell: bash
-        run: go run ./cmd/vchat-release portable -out dist/V-Chat-portable-windows-amd64.zip dist/vchat.exe
+      # The same script people run on their own PC, in Windows PowerShell 5.1
+      # (the one built into Windows), so CI proves it works there.
+      - name: Build with build.ps1
+        shell: powershell
+        run: .\build.ps1 0.0.0-ci
       - uses: actions/upload-artifact@v4
         with:
           name: vchat-windows-installer
           path: dist/V-Chat-Setup-*.exe
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: vchat-windows-portable
-          path: dist/V-Chat-portable-windows-amd64.zip
+          path: dist/V-Chat-*-portable-windows-amd64.zip
+          if-no-files-found: error

@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Jeffiston/V-Chat/internal/config"
 	"github.com/Jeffiston/V-Chat/internal/update"
@@ -83,8 +84,9 @@ func writePortableZip(out, folder, name, exe string, signed bool) error {
 		return err
 	}
 	zw := zip.NewWriter(f)
+	now := time.Now()
 	err = func() error {
-		if _, err := zw.CreateHeader(&zip.FileHeader{Name: folder + "/", Method: zip.Store}); err != nil {
+		if _, err := zw.CreateHeader(&zip.FileHeader{Name: folder + "/", Method: zip.Store, Modified: now}); err != nil {
 			return err
 		}
 		if err := addFile(zw, path.Join(folder, name), exe, 0o755); err != nil {
@@ -99,7 +101,7 @@ func writePortableZip(out, folder, name, exe string, signed bool) error {
 		if strings.HasSuffix(strings.ToLower(name), ".exe") {
 			text = strings.ReplaceAll(text, "\n", "\r\n") // for older Notepad
 		}
-		h := &zip.FileHeader{Name: path.Join(folder, config.PortableMarker), Method: zip.Deflate}
+		h := &zip.FileHeader{Name: path.Join(folder, config.PortableMarker), Method: zip.Deflate, Modified: now}
 		h.SetMode(0o644)
 		w, err := zw.CreateHeader(h)
 		if err != nil {

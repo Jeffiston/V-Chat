@@ -72,12 +72,13 @@ type Message struct {
 	Kind       string    `json:"kind"`   // text | file | system
 	Text       string    `json:"text"`
 	File       *FileMeta `json:"file,omitempty"`
-	ReplyTo    string    `json:"replyTo,omitempty"`  // id of the quoted message
-	EditedAt   int64     `json:"editedAt,omitempty"` // sender's clock of the last edit
-	Deleted    bool      `json:"deleted,omitempty"`  // deleted for everyone
-	Pending    int       `json:"-"`                  // outgoing: recipients not yet delivered
-	Recipients int       `json:"-"`                  // outgoing: number of recipients
-	ReadCount  int       `json:"-"`                  // outgoing: recipients who read it
+	ReplyTo    string    `json:"replyTo,omitempty"`   // id of the quoted message
+	EditedAt   int64     `json:"editedAt,omitempty"`  // sender's clock of the last edit
+	Deleted    bool      `json:"deleted,omitempty"`   // deleted for everyone
+	Forwarded  bool      `json:"forwarded,omitempty"` // forwarded from another chat
+	Pending    int       `json:"-"`                   // outgoing: recipients not yet delivered
+	Recipients int       `json:"-"`                   // outgoing: number of recipients
+	ReadCount  int       `json:"-"`                   // outgoing: recipients who read it
 	Read       bool      `json:"read"`
 }
 
@@ -171,6 +172,8 @@ var migrations = []string{
 	);`,
 	// v3 -> v4: hide peers whose conversation was deleted.
 	`ALTER TABLE peers ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;`,
+	// v4 -> v5: forwarded messages.
+	`ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {
@@ -339,7 +342,7 @@ func (s *Store) Groups() ([]Group, error) {
 // ---- messages ----
 
 const msgCols = `id,conv,sender,ts,sent_at,kind,text,file_hash,file_name,file_size,file_mime,pending,read,` +
-	`reply_to,edited_at,deleted,recipients,read_count`
+	`reply_to,edited_at,deleted,recipients,read_count,forwarded`
 
 type scanner interface{ Scan(...any) error }
 
@@ -347,12 +350,13 @@ func scanMessage(r scanner) (*Message, error) {
 	var m Message
 	var fh, fn, fm string
 	var fs int64
-	var read, deleted int
+	var read, deleted, forwarded int
 	if err := r.Scan(&m.ID, &m.Conv, &m.From, &m.TS, &m.SentAt, &m.Kind, &m.Text, &fh, &fn, &fs, &fm, &m.Pending, &read,
-		&m.ReplyTo, &m.EditedAt, &deleted, &m.Recipients, &m.ReadCount); err != nil {
+		&m.ReplyTo, &m.EditedAt, &deleted, &m.Recipients, &m.ReadCount, &forwarded); err != nil {
 		return nil, err
 	}
 	m.Deleted = deleted != 0
+	m.Forwarded = forwarded != 0
 	if fh != "" {
 		m.File = &FileMeta{Hash: fh, Name: fn, Size: fs, Mime: fm}
 	}
@@ -376,9 +380,13 @@ func (s *Store) InsertMessage(m *Message) (bool, error) {
 	if m.Deleted {
 		deleted = 1
 	}
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	forwarded := 0
+	if m.Forwarded {
+		forwarded = 1
+	}
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.Conv, m.From, m.TS, m.SentAt, m.Kind, m.Text, fh, fn, fs, fm, m.Pending, read,
-		m.ReplyTo, m.EditedAt, deleted, m.Recipients, m.ReadCount)
+		m.ReplyTo, m.EditedAt, deleted, m.Recipients, m.ReadCount, forwarded)
 	if err != nil {
 		return false, err
 	}

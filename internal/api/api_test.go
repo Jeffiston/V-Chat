@@ -125,3 +125,22 @@ func TestShow(t *testing.T) {
 		t.Fatalf("bad conv: %d", rec.Code)
 	}
 }
+
+func TestForwardEndpoint(t *testing.T) {
+	_, h := newServer(t)
+	auth := map[string]string{"X-Vchat-Token": "secret-token", "X-Vchat": "1", "Content-Type": "application/json"}
+	target := "/api/messages/" + identity.RandomID() + "/forward"
+	if rec := do(h, "POST", target, auth, `{"to":["dm:x"]}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown message: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(h, "POST", "/api/messages/bad/forward", auth, `{"to":["dm:x"]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad id: %d", rec.Code)
+	}
+	if rec := do(h, "POST", target, auth, `not json`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad body: %d", rec.Code)
+	}
+	noCSRF := map[string]string{"X-Vchat-Token": "secret-token", "Content-Type": "application/json"}
+	if rec := do(h, "POST", target, noCSRF, `{"to":["dm:x"]}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF header: %d", rec.Code)
+	}
+}

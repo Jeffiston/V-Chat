@@ -41,6 +41,7 @@ const ICON = {
   ticks: 'M18 7l-1.4-1.4-6.3 6.3 1.4 1.4L18 7Zm4.2-1.4L11.7 16.2 7.5 12l-1.4 1.4 5.6 5.6 12-12-1.5-1.4ZM.4 13.4 6 19l1.4-1.4L1.8 12 .4 13.4Z',
   smile: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm-3.5-9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5a5.5 5.5 0 0 0 5.1-3.5H6.9a5.5 5.5 0 0 0 5.1 3.5Z',
   reply: 'M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11Z',
+  forward: 'M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11Z',
   edit: 'M3 17.3V21h3.8l11-11.1-3.7-3.7L3 17.3ZM20.7 7a1 1 0 0 0 0-1.4l-2.3-2.3a1 1 0 0 0-1.4 0l-1.8 1.8 3.7 3.7L20.7 7Z',
   trash: 'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z',
   info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 15h-2v-6h2v6Zm0-8h-2V7h2v2Z',
@@ -54,6 +55,7 @@ const ICON = {
 const SOUND_LABELS = { long1: 'Long 1', short1: 'Short 1', short2: 'Short 2', short3: 'Short 3', short4: 'Short 4', off: 'Off' };
 const QUICK_EMOJI = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const PAGE = 60;
+const MAX_FORWARD = 20; // chats one message can be forwarded to at once (the agent's limit)
 const TYPING_SHOW_MS = 6000;
 const TYPING_SEND_MS = 3000;
 const INLINE_IMAGE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif']);
@@ -534,6 +536,7 @@ function messageEl(m, first) {
   if (m.deleted) {
     bubble.append(h('div', { class: 'text deleted', text: m.mine ? '🚫 You deleted this message' : '🚫 This message was deleted' }));
   } else {
+    if (m.forwarded) bubble.append(h('div', { class: 'fwd-label' }, svg(ICON.forward), 'Forwarded'));
     if (m.reply) bubble.append(quoteEl(m.reply));
     if (m.file) bubble.append(fileNode(m.file));
     if (m.text) bubble.append(textNode(m.text));
@@ -554,6 +557,8 @@ function messageEl(m, first) {
     actions.append(actBtn('react', ICON.smile, 'React'), actBtn('reply', ICON.reply, 'Reply'));
     if (editable(m)) actions.append(actBtn('edit', ICON.edit, 'Edit'));
   }
+  // Forwarding works from chats you can no longer write in (e.g. a group you left).
+  if (!m.deleted) actions.append(actBtn('forward', ICON.forward, 'Forward'));
   if (m.mine && !m.deleted) {
     actions.append(actBtn('info', ICON.info, 'Info'));
     if (canWrite) actions.append(actBtn('delete', ICON.trash, 'Delete for everyone'));
@@ -811,6 +816,7 @@ function onMessagesClick(e) {
         break;
       case 'delete': deleteMessage(m); break;
       case 'info': showMessageInfo(m); break;
+      case 'forward': openForward(m); break;
     }
     return;
   }
@@ -1544,6 +1550,7 @@ function messageMenu(m, el, target) {
       emojis: QUICK_EMOJI, mine, onpick: (em) => react(m, em === mine ? '' : em), onmore: () => openEmojiPicker({ react: m }),
     } : null,
     live && canWrite ? { label: 'Reply', icon: ICON.reply, action: () => startReply(m) } : null,
+    live ? { label: 'Forward…', icon: ICON.forward, action: () => openForward(m) } : null,
     live && (selected || m.text) ? { label: selected ? 'Copy selection' : 'Copy text', icon: ICON.copy, action: () => copyText(selected || m.text) } : null,
     link ? { label: 'Copy link', icon: ICON.copy, action: () => copyText(link.href) } : null,
     live && m.file ? { label: 'Download', icon: ICON.download, action: () => downloadFile(m.file) } : null,
@@ -1627,6 +1634,83 @@ async function addToGroup(g, c) {
     await loadConvs();
   } catch (e) {
     toast(e.message, { error: true });
+  }
+}
+
+// ---------------------------------------------------------------- forward
+
+const fwd = { msg: null, picked: new Set() };
+
+// Chats a message can be forwarded to: every person, and groups you are in.
+function forwardTargets() {
+  return state.convs.filter((c) => c.kind === 'dm' || c.group?.isMember);
+}
+
+function openForward(m) {
+  if (!m || m.deleted) return;
+  closeMenu();
+  fwd.msg = m;
+  fwd.picked = new Set();
+  const thumb = m.file && INLINE_IMAGE.has(m.file.mime) ? h('img', { src: fileURL(m.file), alt: '' }) : null;
+  $('#forward-preview').replaceChildren(thumb, h('span', { class: 'fwd-text', text: previewText(m) }));
+  $('#forward-filter').value = '';
+  renderForwardList();
+  $('#dlg-forward').showModal();
+  $('#forward-filter').focus();
+}
+
+function renderForwardList() {
+  const q = $('#forward-filter').value.trim().toLowerCase();
+  const items = forwardTargets().filter((c) => !q || c.title.toLowerCase().includes(q) || (c.peer && c.peer.host.toLowerCase().includes(q)));
+  const list = $('#forward-list');
+  list.replaceChildren(...items.map((c) => {
+    const isGroup = c.kind === 'group';
+    const box = h('input', { type: 'checkbox', value: c.id, checked: fwd.picked.has(c.id) });
+    box.addEventListener('change', () => {
+      if (box.checked && fwd.picked.size >= MAX_FORWARD) {
+        box.checked = false;
+        toast(`You can forward to at most ${MAX_FORWARD} chats at once`);
+        return;
+      }
+      if (box.checked) fwd.picked.add(c.id);
+      else fwd.picked.delete(c.id);
+      updateForwardCount();
+    });
+    return h('label', { class: 'person' }, box,
+      isGroup ? avatar({ id: c.id, name: c.title, group: true, small: true })
+        : avatar({ id: c.peer.id, name: c.title, online: c.peer.online, small: true }),
+      h('span', { class: 'pname', text: c.title }),
+      h('span', { class: 'pmeta', text: isGroup ? `${c.group.members.length} members` : (c.peer.online ? 'online' : 'offline') }));
+  }));
+  if (!items.length) list.append(h('div', { class: 'person pmeta', text: q ? 'No matches' : 'No chats to forward to yet' }));
+  updateForwardCount();
+}
+
+function updateForwardCount() {
+  const n = fwd.picked.size;
+  $('#forward-count').textContent = n ? `${n} selected` : '';
+  const send = $('#forward-send');
+  send.disabled = !n;
+  send.textContent = n > 1 ? `Forward to ${n} chats` : 'Forward';
+}
+
+async function sendForward(e) {
+  e.preventDefault();
+  const m = fwd.msg;
+  const to = [...fwd.picked];
+  if (!m || !to.length) return;
+  const send = $('#forward-send');
+  send.disabled = true;
+  try {
+    const res = await api(`/api/messages/${enc(m.id)}/forward`, { method: 'POST', body: { to } });
+    $('#dlg-forward').close();
+    for (const x of res.messages || []) addMessage(x); // shows it if it went to the open chat
+    const title = convById(to[0])?.title;
+    toast(to.length === 1 && title ? `Forwarded to ${title}` : `Forwarded to ${to.length} chats`);
+    scheduleRefresh();
+  } catch (err) {
+    toast(err.message, { error: true });
+    updateForwardCount();
   }
 }
 
@@ -1845,6 +1929,8 @@ function wire() {
   $('#search').addEventListener('input', (e) => { state.search = e.target.value; renderConvs(); });
   $('#new-group').addEventListener('click', () => openNewGroup().catch((e) => toast(e.message, { error: true })));
   $('#group-form').addEventListener('submit', createGroup);
+  $('#forward-form').addEventListener('submit', sendForward);
+  $('#forward-filter').addEventListener('input', renderForwardList);
   $('#me-btn').addEventListener('click', openSettings);
   $('#settings-btn').addEventListener('click', openSettings);
   $('#sound-preview').addEventListener('click', () => previewSound($('#set-sound').value));

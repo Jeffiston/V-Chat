@@ -361,6 +361,44 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await carol.waitForSelector('#composer:not(.hidden)');
   console.log('carol: re-added to "Project Phoenix" from the context menu');
 
+  // Forward: Bob forwards Alice's group photo to Carol from the hover bar...
+  await conv(bob, 'Project Phoenix').click();
+  const photo = bob.locator('.msg.in', { has: bob.locator('img.media') }).first();
+  await photo.hover();
+  await photo.locator('[data-act="forward"]').click();
+  await bob.waitForSelector('#dlg-forward[open]');
+  const thumb = await bob.locator('#forward-preview img').count();
+  await bob.fill('#forward-filter', 'car');
+  const matches = await bob.locator('#forward-list .pname').allTextContents();
+  if (matches.join() !== 'Carol') throw new Error(`forward search "car" showed ${JSON.stringify(matches)}`);
+  await bob.locator('#forward-list .person', { hasText: 'Carol' }).locator('input').check();
+  await bob.screenshot({ path: path.join(shots, '15-bob-forward-dialog.png') });
+  await bob.click('#forward-send');
+  await bob.waitForSelector('.toast >> text=Forwarded to Carol');
+  console.log(`bob: forward dialog (photo preview = ${thumb === 1}, search "car" -> ${matches}) forwarded the photo to Carol`);
+  await conv(carol, 'Bob').click();
+  const fwdPhoto = carol.locator('.msg.in', { has: carol.locator('.fwd-label') }).locator('img.media');
+  await fwdPhoto.waitFor();
+  const fwdOk = await fwdPhoto.evaluate((img) => img.decode().then(() => img.naturalWidth > 0, () => false));
+  if (!fwdOk) throw new Error('the forwarded photo did not load at Carol');
+  console.log('carol: sees "Forwarded" and the photo loads =', fwdOk);
+  await carol.screenshot({ path: path.join(shots, '16-carol-forwarded.png') });
+  // ...and Alice forwards Carol's group message to two chats from the right-click menu.
+  await conv(alice, 'Project Phoenix').click();
+  await alice.locator('.msg.in', { hasText: 'mock-ups' }).click({ button: 'right' });
+  await alice.locator('#ctx-menu .ctx-item', { hasText: 'Forward' }).click();
+  await alice.waitForSelector('#dlg-forward[open]');
+  await alice.locator('#forward-list .person', { hasText: 'Bob' }).locator('input').check();
+  await alice.locator('#forward-list .person', { hasText: 'Carol' }).locator('input').check();
+  const label = await alice.textContent('#forward-send');
+  await alice.click('#forward-send');
+  await alice.waitForSelector('.toast >> text=Forwarded to 2 chats');
+  await conv(bob, 'Alice').click();
+  await bob.locator('.msg.in', { has: bob.locator('.fwd-label') }).locator('.text', { hasText: 'mock-ups' }).waitFor();
+  await conv(carol, 'Alice').click();
+  await carol.locator('.msg.in', { has: carol.locator('.fwd-label') }).locator('.text', { hasText: 'mock-ups' }).waitFor();
+  console.log(`alice: "${label}" from the message menu; Bob and Carol see the forwarded text`);
+
   // Settings: gear button, sounds, persistent pop-ups, about.
   await alice.click('#settings-btn');
   await alice.waitForSelector('#dlg-settings[open]');
