@@ -434,7 +434,7 @@ func Preview(m *store.Message) string {
 	if m.Deleted {
 		return "🚫 This message was deleted"
 	}
-	text := strings.Join(strings.Fields(m.Text), " ")
+	text := strings.Join(strings.Fields(PlainText(m.Text)), " ")
 	if m.File != nil {
 		prefix := "📎 " + m.File.Name
 		if strings.HasPrefix(m.File.Mime, "image/") {

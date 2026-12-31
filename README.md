@@ -43,6 +43,13 @@ when a new message arrives.
   - A message can be edited **only until someone has seen it**, and for at most
     **1 hour** after sending.
   - Recipients ignore late edits too, so a message never changes after it was read.
+- **Bold, italic and highlight** to make something stand out:
+  - Type `*bold*`, `_italic_` or `==highlight==`. They combine, e.g. `==*today*==`.
+  - Or select text in the message box and use the small **B** / *I* / highlight bar that
+    appears, or the keys Ctrl+B, Ctrl+I and Ctrl+Shift+H. Pressing a key again removes
+    the format.
+  - Underscores and stars inside links and words such as `file_name` stay as they are.
+    Previews and pop-ups show the text without the markers.
 - **Forward.** Send any message, photo or file on to other people or groups, from the ↪
   button on a message or its right-click menu.
   - Search and tick up to 20 chats at once.

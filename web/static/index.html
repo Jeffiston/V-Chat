@@ -81,6 +81,11 @@
           <button type="button" class="emoji-btn" id="emoji-btn" title="Emoji" aria-label="Emoji" aria-haspopup="dialog" aria-expanded="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm-3.5-9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5a5.5 5.5 0 0 0 5.1-3.5H6.9a5.5 5.5 0 0 0 5.1 3.5Z"/></svg>
           </button>
+          <div class="format-bar hidden" id="format-bar" role="toolbar" aria-label="Text formatting">
+            <button type="button" data-format="*" title="Bold (Ctrl+B) · *text*" aria-label="Bold"><b>B</b></button>
+            <button type="button" data-format="_" title="Italic (Ctrl+I) · _text_" aria-label="Italic"><i>I</i></button>
+            <button type="button" data-format="==" title="Highlight (Ctrl+Shift+H) · ==text==" aria-label="Highlight"><span class="hl">H</span></button>
+          </div>
           <textarea id="input" rows="1" placeholder="Type a message" aria-label="Message"></textarea>
         </div>
         <button type="submit" class="send" id="send" title="Send (Enter)" aria-label="Send">
