@@ -1,6 +1,8 @@
 // V-Chat web UI. Talks to the local agent over REST + Server-Sent Events.
 // All user-provided text is inserted with textContent (never innerHTML).
 
+import { render as renderFormatted, plain as plainText } from './format.js';
+
 const $ = (sel, root = document) => root.querySelector(sel);
 
 function h(tag, props = {}, ...children) {
@@ -213,11 +215,12 @@ function fmtSize(n) {
 function previewText(m) {
   if (m.kind === 'system') return m.text;
   if (m.deleted) return m.mine ? '🚫 You deleted this message' : '🚫 This message was deleted';
+  const text = plainText(m.text).replace(/\s+/g, ' ').trim();
   if (m.file) {
     const label = INLINE_IMAGE.has(m.file.mime) ? '📷 Photo' : `📎 ${m.file.name}`;
-    return m.text ? `${label}: ${m.text}` : label;
+    return text ? `${label}: ${text}` : label;
   }
-  return m.text.replace(/\s+/g, ' ');
+  return text;
 }
 
 function toast(text, { error = false, sticky = false } = {}) {
@@ -621,8 +624,6 @@ function fileNode(f) {
     h('span', {}, h('div', { class: 'fname', text: f.name }), h('div', { class: 'fsize', text: fmtSize(f.size) })));
 }
 
-const URL_RE = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/gi;
-
 // Messages of only 1-3 emoji are shown large.
 const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|[#*0-9]\uFE0F?\u20E3)/u;
 function isJumbo(text) {
@@ -632,16 +633,10 @@ function isJumbo(text) {
   return parts.length <= 3 && parts.every((p) => EMOJI_ONLY.test(p));
 }
 
+// textNode shows message text with links and *bold*, _italic_ and
+// ==highlighted== parts (format.js).
 function textNode(text) {
-  const el = h('div', { class: 'text' + (isJumbo(text) ? ' jumbo' : '') });
-  let last = 0;
-  for (const m of text.matchAll(URL_RE)) {
-    el.append(text.slice(last, m.index));
-    el.append(h('a', { href: m[0], target: '_blank', rel: 'noopener noreferrer', text: m[0] }));
-    last = m.index + m[0].length;
-  }
-  el.append(text.slice(last));
-  return el;
+  return renderFormatted(h('div', { class: 'text' + (isJumbo(text) ? ' jumbo' : '') }), text);
 }
 
 function nearBottom(px = 120) {
@@ -1352,6 +1347,62 @@ function insertAtCursor(text, start, end) {
   maybeSendTyping();
 }
 
+// ---------------------------------------------------------------- text formatting
+
+// toggleFormat puts a marker (* bold, _ italic, == highlight) around the
+// selected text, line by line (formatting does not cross lines), or takes it
+// away if every selected line already has it. Without a selection it inserts
+// a pair of markers and puts the cursor between them.
+function toggleFormat(mark) {
+  const t = $('#input');
+  const v = t.value;
+  let s = t.selectionStart;
+  let e = t.selectionEnd;
+  if (s === e) {
+    t.setRangeText(mark + mark, s, e, 'end');
+    t.setSelectionRange(s + mark.length, s + mark.length);
+  } else {
+    // "word" selected inside *word*: act on the markers around it.
+    if (!v.slice(s, e).includes('\n') && v.slice(s - mark.length, s) === mark && v.slice(e, e + mark.length) === mark && s >= mark.length) {
+      s -= mark.length;
+      e += mark.length;
+    }
+    const lines = v.slice(s, e).split('\n');
+    const has = (core) => core.length > 2 * mark.length && core.startsWith(mark) && core.endsWith(mark);
+    const filled = lines.map((l) => l.trim()).filter(Boolean);
+    const remove = filled.length > 0 && filled.every(has);
+    const out = lines.map((l) => {
+      const core = l.trim();
+      if (!core) return l;
+      const lead = l.slice(0, l.indexOf(core));
+      const trail = l.slice(lead.length + core.length);
+      return lead + (remove ? core.slice(mark.length, core.length - mark.length) : mark + core + mark) + trail;
+    }).join('\n');
+    t.setRangeText(out, s, e, 'select');
+  }
+  t.focus();
+  autoGrow();
+  maybeSendTyping();
+  updateFormatBar();
+}
+
+// The formatting bar shows above the message box while text is selected in it.
+function updateFormatBar() {
+  const t = $('#input');
+  const show = document.activeElement === t && t.selectionStart !== t.selectionEnd;
+  $('#format-bar').classList.toggle('hidden', !show);
+}
+
+// formatKey returns the marker for a formatting shortcut, or ''.
+function formatKey(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return '';
+  const k = e.key.toLowerCase();
+  if (!e.shiftKey && k === 'b') return '*';
+  if (!e.shiftKey && k === 'i') return '_';
+  if (e.shiftKey && k === 'h') return '==';
+  return '';
+}
+
 function pickEmoji(e) {
   rememberEmoji(e);
   const mode = emojiPicker.mode || {};
@@ -1967,6 +2018,12 @@ function wire() {
   const input = $('#input');
   $('#composer').addEventListener('submit', (e) => { e.preventDefault(); sendText(); });
   input.addEventListener('keydown', (e) => {
+    const mark = formatKey(e);
+    if (mark) {
+      e.preventDefault();
+      toggleFormat(mark);
+      return;
+    }
     if (suggest.word && e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();
       acceptSuggest();
@@ -1995,7 +2052,16 @@ function wire() {
       }
     }
   });
-  input.addEventListener('input', () => { autoGrow(); maybeSendTyping(); updateSuggest(); });
+  input.addEventListener('input', () => { autoGrow(); maybeSendTyping(); updateSuggest(); updateFormatBar(); });
+  for (const ev of ['select', 'keyup', 'mouseup', 'focus', 'blur']) input.addEventListener(ev, updateFormatBar);
+  document.addEventListener('selectionchange', () => { if (document.activeElement === input) updateFormatBar(); });
+  const formatBar = $('#format-bar');
+  // Keep the text selected while a button is pressed.
+  formatBar.addEventListener('mousedown', (e) => e.preventDefault());
+  formatBar.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-format]');
+    if (b) toggleFormat(b.dataset.format);
+  });
   input.addEventListener('click', updateSuggest);
   input.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') updateSuggest(); });
   input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) hideSuggest(); }, 0));

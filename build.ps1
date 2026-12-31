@@ -19,7 +19,7 @@
   here, or by pushing a tag to GitHub.
 
 .PARAMETER Version
-  The version to build, e.g. 0.4.0 (or 0.4.0-rc1).
+  The version to build, e.g. 0.4.1 (or 0.4.1-rc1).
 
 .PARAMETER Key
   The private key file made by "vchat-release keygen". Defaults to the
@@ -38,7 +38,7 @@
   Path to ISCC.exe, if Inno Setup is not in its usual place.
 
 .EXAMPLE
-  .\build.ps1 0.4.0 -Key D:\Keys\vchat-release.key
+  .\build.ps1 0.4.1 -Key D:\Keys\vchat-release.key
 
 .EXAMPLE
   .\build.ps1 0.4.1-test
@@ -69,7 +69,7 @@ function Run([string]$exe, [string[]]$arguments) {
 
 $Version = $Version.Trim().TrimStart('v')
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-    throw "Version must look like 0.4.0 or 0.4.0-rc1, not '$Version'"
+    throw "Version must look like 0.4.1 or 0.4.1-rc1, not '$Version'"
 }
 $fileVersion = ($Version -split '-')[0]   # Windows file versions are numbers only
 

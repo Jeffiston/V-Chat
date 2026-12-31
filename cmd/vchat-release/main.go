@@ -2,7 +2,7 @@
 // so that installed copies accept them as network updates.
 //
 //	vchat-release keygen <private-key-file>
-//	vchat-release sign -key <private-key-file> -version 0.4.0 [-platform windows-amd64] <exe>
+//	vchat-release sign -key <private-key-file> -version 0.4.1 [-platform windows-amd64] <exe>
 //	vchat-release verify <exe>
 //	vchat-release portable [-out V-Chat-portable.zip] <exe>
 //
@@ -97,7 +97,7 @@ func loadKey(path string) (ed25519.PrivateKey, error) {
 func sign(args []string) error {
 	fs := flag.NewFlagSet("sign", flag.ExitOnError)
 	keyPath := fs.String("key", "", "private key file")
-	ver := fs.String("version", "", "version of the build, e.g. 0.4.0 (must match -X ...core.Version)")
+	ver := fs.String("version", "", "version of the build, e.g. 0.4.1 (must match -X ...core.Version)")
 	platform := fs.String("platform", "windows-amd64", "GOOS-GOARCH of the executable")
 	force := fs.Bool("force", false, "sign even if the key does not match publisher.pub")
 	_ = fs.Parse(args)

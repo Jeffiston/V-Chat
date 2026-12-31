@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the application version (set with -ldflags at build time).
-var Version = "0.4.1-dev"
+var Version = "0.4.1"
 
 // Notifier shows desktop notifications and the unread badge (tray).
 type Notifier interface {

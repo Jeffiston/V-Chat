@@ -443,6 +443,30 @@ Still open from M3:
   codes, and `ui_e2e.js` (hover-bar forward with search; right-click forward to two
   chats).
 
+### M3.10 — Bold, italic, highlight (done)
+- [x] WhatsApp-style markers in the message text: `*bold*` (also `**bold**`), `_italic_`
+  and `==highlight==`. Nothing changes on the wire, and older versions show the markers
+  as typed.
+- [x] `web/static/format.js` (an ES module) parses them into nodes, never HTML:
+  - An opener follows the start or a non-letter/digit, and is followed by a non-space.
+  - A closer follows a non-space, and is followed by the end or a non-letter/digit. The
+    same marker character does not count on either side.
+  - The text in between is not empty and stays on one line. Formats nest.
+  - Links are single atoms, so markers never cut them, but a whole link can be formatted.
+  - Possible closers are precomputed, so a 32 KB message full of stray markers parses in
+    about 10 ms.
+- [x] `core.PlainText` (Go) mirrors the rules for notification and reply previews. The
+  client strips markers from chat-list, reply and forward previews.
+  `internal/core/testdata/format_cases.json` holds 36 cases that both
+  `go test` and `node scripts/format_test.mjs` (in CI) check.
+- [x] Message box: a B / I / highlight bar appears over selected text, plus Ctrl+B, Ctrl+I
+  and Ctrl+Shift+H.
+  - Selected lines are formatted one by one; pressing again removes the format.
+  - Selecting the word inside `*word*` acts on its markers.
+  - Without a selection, a pair of markers is inserted.
+- [x] `ui_e2e.js`: typed markers render as strong / em / mark at the recipient, with a
+  clean chat-list preview. Ctrl+B toggles, and the bar's highlight wraps the selection.
+
 ### M4 — Hardening
 - [x] **LAN only, enforced** (see 2.6b): no packet, DNS lookup or reply leaves for
   non-LAN addresses, from discovery, the P2P client or the P2P server.

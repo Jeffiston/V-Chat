@@ -399,6 +399,41 @@ const conv = (page, title) => page.locator('.conv', { has: page.locator('.conv-t
   await carol.locator('.msg.in', { has: carol.locator('.fwd-label') }).locator('.text', { hasText: 'mock-ups' }).waitFor();
   console.log(`alice: "${label}" from the message menu; Bob and Carol see the forwarded text`);
 
+  // Formatting: *bold*, _italic_ and ==highlight==, typed by hand...
+  await conv(alice, 'Bob').click();
+  await alice.fill('#input', 'Please *read* _this_ ==today==');
+  await alice.press('#input', 'Enter');
+  const fmtMsg = bob.locator('.msg.in .text', { hasText: 'Please read this today' }).last();
+  await fmtMsg.waitFor();
+  const parts = await fmtMsg.evaluate((el) => [...el.querySelectorAll('strong, em, mark')].map((n) => `${n.localName}:${n.textContent}`).join(' '));
+  if (parts !== 'strong:read em:this mark:today') throw new Error(`formatted parts at Bob: ${parts}`);
+  // The chat list refreshes a moment after a message arrives.
+  await conv(bob, 'Alice').locator('.conv-preview', { hasText: /^Please read this today$/ }).waitFor({ timeout: 10000 });
+  const listPreview = await conv(bob, 'Alice').locator('.conv-preview').textContent();
+  console.log(`bob: sees ${parts}; chat list preview without markers = ${JSON.stringify(listPreview)}`);
+  // ...and from the shortcuts and the bar that appears over selected text.
+  await alice.fill('#input', 'Deadline moved to Friday');
+  await alice.locator('#input').selectText();
+  await alice.waitForSelector('#format-bar:not(.hidden)');
+  await alice.keyboard.press('Control+b');
+  const bolded = await alice.inputValue('#input');
+  await alice.keyboard.press('Control+b');
+  const unbolded = await alice.inputValue('#input');
+  await alice.keyboard.press('Control+b');
+  await alice.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove())); // earlier notices
+  await alice.screenshot({ path: path.join(shots, '17-alice-format-bar.png'), clip: { x: 360, y: 560, width: 820, height: 200 } });
+  await alice.locator('#format-bar [data-format="=="]').click();
+  const both = await alice.inputValue('#input');
+  if (bolded !== '*Deadline moved to Friday*' || unbolded !== 'Deadline moved to Friday' || both !== '==*Deadline moved to Friday*==') {
+    throw new Error(`format shortcuts: ${JSON.stringify([bolded, unbolded, both])}`);
+  }
+  await alice.press('#input', 'Enter');
+  const hl = bob.locator('.msg.in .text mark', { hasText: 'Deadline moved to Friday' });
+  await hl.waitFor();
+  if ((await hl.locator('strong').count()) !== 1) throw new Error('highlighted text is not bold at Bob');
+  await bob.screenshot({ path: path.join(shots, '18-bob-formatted.png') });
+  console.log(`alice: Ctrl+B -> ${bolded}, again -> ${unbolded}, then the bar's highlight -> ${both}; Bob sees it bold and highlighted`);
+
   // Settings: gear button, sounds, persistent pop-ups, about.
   await alice.click('#settings-btn');
   await alice.waitForSelector('#dlg-settings[open]');

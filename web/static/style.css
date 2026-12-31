@@ -309,6 +309,42 @@ svg { width: 22px; height: 22px; fill: currentColor; flex: none; }
 @media (prefers-color-scheme: dark) { .from { color: hsl(var(--hue, 215) 70% 70%); } }
 .text { white-space: pre-wrap; line-height: 1.38; }
 .text a { color: var(--primary); }
+.text strong { font-weight: 700; }
+.text mark, .format-bar .hl {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: #fde047;
+  color: #1f2937;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.format-bar {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 36px;
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.format-bar button {
+  min-width: 30px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+.format-bar button:hover, .format-bar button:focus-visible { background: var(--panel-2); }
+.format-bar i { font-family: Georgia, "Times New Roman", serif; }
 .meta {
   float: right;
   display: inline-flex;
@@ -382,6 +418,7 @@ audio.media { width: 280px; margin: 2px 0 4px; }
 }
 /* The message box: the emoji button sits inside it, next to the text. */
 .input-box {
+  position: relative;
   display: flex;
   align-items: flex-end;
   flex: 1;

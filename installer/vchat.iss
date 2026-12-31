@@ -1,9 +1,9 @@
 ; V-Chat Windows installer (Inno Setup 6).
 ;
-; Build:  iscc /DAppVersion=0.4.0 /DSourceExe=..\dist\vchat.exe installer\vchat.iss
+; Build:  iscc /DAppVersion=0.4.1 /DSourceExe=..\dist\vchat.exe installer\vchat.iss
 ;         (dist\vchat.exe.sig, the signed release manifest, is included if present)
-; Silent: V-Chat-Setup-0.4.0.exe /VERYSILENT /TASKS="autostart"            (for the current user)
-;         V-Chat-Setup-0.4.0.exe /VERYSILENT /ALLUSERS /TASKS="autostart"  (all users, needs admin)
+; Silent: V-Chat-Setup-0.4.1.exe /VERYSILENT /TASKS="autostart"            (for the current user)
+;         V-Chat-Setup-0.4.1.exe /VERYSILENT /ALLUSERS /TASKS="autostart"  (all users, needs admin)
 ;
 ; What it does:
 ;   * installs vchat.exe for the current user (no admin rights needed, the

@@ -43,6 +43,13 @@ when a new message arrives.
   - A message can be edited **only until someone has seen it**, and for at most
     **1 hour** after sending.
   - Recipients ignore late edits too, so a message never changes after it was read.
+- **Bold, italic and highlight** to make something stand out:
+  - Type `*bold*`, `_italic_` or `==highlight==`. They combine, e.g. `==*today*==`.
+  - Or select text in the message box and use the small **B** / *I* / highlight bar that
+    appears, or the keys Ctrl+B, Ctrl+I and Ctrl+Shift+H. Pressing a key again removes
+    the format.
+  - Underscores and stars inside links and words such as `file_name` stay as they are.
+    Previews and pop-ups show the text without the markers.
 - **Forward.** Send any message, photo or file on to other people or groups, from the ↪
   button on a message or its right-click menu.
   - Search and tick up to 20 chats at once.
@@ -180,16 +187,16 @@ and also makes the installer and the portable zip; see [Building](#building)):
 go generate ./cmd/vchat
 ```
 ```bash
-go build -ldflags "-H=windowsgui -X github.com/Jeffiston/V-Chat/internal/core.Version=0.4.0" -o vchat.exe .\cmd\vchat
+go build -ldflags "-H=windowsgui -X github.com/Jeffiston/V-Chat/internal/core.Version=0.4.1" -o vchat.exe .\cmd\vchat
 ```
 ```bash
-go run ./cmd/vchat-release sign -key D:\Keys\vchat-release.key -version 0.4.0 vchat.exe
+go run ./cmd/vchat-release sign -key D:\Keys\vchat-release.key -version 0.4.1 vchat.exe
 ```
 
 Optionally, pack the signed program as the portable zip:
 
 ```bash
-go run ./cmd/vchat-release portable -out V-Chat-0.4.0-portable-windows-amd64.zip vchat.exe
+go run ./cmd/vchat-release portable -out V-Chat-0.4.1-portable-windows-amd64.zip vchat.exe
 ```
 
 3. Install it on one PC, with the installer or by copying both files. The other PCs update
@@ -201,7 +208,7 @@ The first time, every PC needs this signed release installed by hand, because V-
 To let GitHub sign releases instead:
 
 1. Add the contents of the key file as the repository secret `VCHAT_RELEASE_KEY`.
-2. Push a tag such as `v0.4.0`.
+2. Push a tag such as `v0.4.1`.
 
 ## How it works
 
@@ -287,7 +294,7 @@ in PowerShell. It puts `vchat.exe` and its signature, `V-Chat-Setup-<version>.ex
 `dist\`:
 
 ```bash
-.\build.ps1 0.4.0 -Key D:\Keys\vchat-release.key
+.\build.ps1 0.4.1 -Key D:\Keys\vchat-release.key
 ```
 
 - **Without `-Key`:** you get an unsigned test build that never updates itself.
@@ -299,7 +306,7 @@ in PowerShell. It puts `vchat.exe` and its signature, `V-Chat-Setup-<version>.ex
 - **If Windows refuses to run the script:** start it with:
 
 ```bash
-powershell -ExecutionPolicy Bypass -File .\build.ps1 0.4.0 -Key D:\Keys\vchat-release.key
+powershell -ExecutionPolicy Bypass -File .\build.ps1 0.4.1 -Key D:\Keys\vchat-release.key
 ```
 
 **Just the program, by hand:**
