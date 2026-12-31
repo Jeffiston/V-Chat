@@ -199,6 +199,22 @@
   </div>
 </dialog>
 
+<dialog id="dlg-forward" class="dlg">
+  <form method="dialog" id="forward-form">
+    <h2>Forward message</h2>
+    <div class="fwd-preview" id="forward-preview"></div>
+    <div class="field">Send to
+      <input id="forward-filter" type="search" placeholder="Search people and groups" aria-label="Search people and groups" autocomplete="off">
+      <div id="forward-list" class="people"></div>
+    </div>
+    <div class="actions">
+      <span class="fwd-count" id="forward-count" aria-live="polite"></span>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="forward-send" disabled>Forward</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlg-addto" class="dlg">
   <div>
     <h2 id="addto-title">Add to a group</h2>

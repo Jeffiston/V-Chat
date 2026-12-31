@@ -44,6 +44,7 @@ type wireMsg struct {
 	Text    string          `json:"text,omitempty"`
 	File    *store.FileMeta `json:"file,omitempty"`
 	ReplyTo string          `json:"replyTo,omitempty"`
+	Fwd     bool            `json:"fwd,omitempty"` // forwarded (older versions ignore it)
 }
 
 // wireOp carries the small operations on existing messages and chats.
@@ -192,6 +193,7 @@ func (s *Service) send(conv string, m *store.Message) (*MessageView, error) {
 	}
 	env := envelope{Type: "msg", Name: s.cfg.Get().Name, Msg: &wireMsg{
 		ID: m.ID, Group: groupID, SentAt: m.SentAt, Kind: m.Kind, Text: m.Text, File: m.File, ReplyTo: m.ReplyTo,
+		Fwd: m.Forwarded,
 	}}
 	if err := s.enqueue(to, m.ID, env); err != nil {
 		return nil, err
@@ -326,7 +328,7 @@ func (s *Service) receiveMessage(from p2p.Sender, w *wireMsg) error {
 		return p2p.ErrRetryLater
 	}
 	m := store.Message{ID: w.ID, Conv: conv, From: from.ID, TS: s.nextTS(), SentAt: w.SentAt,
-		Kind: w.Kind, Text: w.Text, File: w.File, ReplyTo: w.ReplyTo}
+		Kind: w.Kind, Text: w.Text, File: w.File, ReplyTo: w.ReplyTo, Forwarded: w.Fwd}
 	inserted, err := s.st.InsertMessage(&m)
 	if err != nil || !inserted {
 		return err

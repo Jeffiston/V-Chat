@@ -422,6 +422,27 @@ Still open from M3:
   directory, updates itself to 0.9.1 in place, keeps its data in its folder, and writes
   nothing to the profile.
 
+### M3.9 — Forward (done)
+- [x] **Forward a message** (text, photo or file) to up to `MaxForwardTargets` (20) chats:
+  people, or groups you are a member of, the message's own chat included.
+  - Opened from the ↪ button in the hover bar or "Forward…" in the right-click menu.
+    Forwarding also works from chats you can no longer write in.
+  - The dialog has a preview, search, and multi-select with a counter.
+- [x] `POST /api/messages/{id}/forward {"to": [conv…]}` → `Service.Forward`:
+  - every target is checked first, so one bad target sends nothing;
+  - deleted messages, system notices and attachments no longer on disk are refused;
+  - duplicate targets count once.
+- [x] Each copy is a new message from the forwarder, sent through the normal path (outbox,
+  blob upload on demand), with the latest (edited) text and no reply link.
+  `wireMsg.fwd` marks it as forwarded. Older versions ignore the field and show a plain
+  message. The flag is stored in `messages.forwarded` (schema v5).
+- [x] Copies are independent: deleting the original keeps them and their file, because
+  blobs are content-addressed and served while any message refers to them.
+- [x] Tests: core (file forwarded to a DM and a group, received by someone who never had
+  it, survives deleting the original; edited text; refusals with nothing sent), API status
+  codes, and `ui_e2e.js` (hover-bar forward with search; right-click forward to two
+  chats).
+
 ### M4 — Hardening
 - [x] **LAN only, enforced** (see 2.6b): no packet, DNS lookup or reply leaves for
   non-LAN addresses, from discovery, the P2P client or the P2P server.

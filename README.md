@@ -30,8 +30,8 @@ when a new message arrives.
   for the first, to replace the word (Settings → Typing). Reactions offer the quick six
   plus **+** for any emoji, and messages made of only 1–3 emoji show large.
 - **Right-click menus** (Shift + right-click opens the browser's normal menu instead):
-  - on a **message**: quick reactions, Reply, Copy text (or the selected part), Copy
-    link, Download, Edit, Info, Delete for everyone;
+  - on a **message**: quick reactions, Reply, Forward…, Copy text (or the selected part),
+    Copy link, Download, Edit, Info, Delete for everyone;
   - on a **person**: Open, Pin, Mark as read, Add to group…, Delete chat;
   - on a **group**: Open, Pin, Mark as read, Group info, Leave group, Delete chat.
   - "Delete chat" removes a person's history from this PC once they have been offline
@@ -43,6 +43,13 @@ when a new message arrives.
   - A message can be edited **only until someone has seen it**, and for at most
     **1 hour** after sending.
   - Recipients ignore late edits too, so a message never changes after it was read.
+- **Forward.** Send any message, photo or file on to other people or groups, from the ↪
+  button on a message or its right-click menu.
+  - Search and tick up to 20 chats at once.
+  - The copy shows "Forwarded". It is a new message from you, so deleting the original
+    does not remove it.
+  - Files are sent from your PC, also to colleagues who never had them, and wait in the
+    outbox for anyone who is offline.
 - **Groups.** Create, rename, add or remove members, and leave. Admin rights pass on
   automatically when the last admin leaves.
 - **Files and photos.** Attach, drag and drop, or paste from the clipboard. Photos,
@@ -163,7 +170,8 @@ go run ./cmd/vchat-release keygen D:\Keys\vchat-release.key
 
 2. Put the public key it prints into `internal/update/publisher.pub`, then commit and push.
 
-**Each release:**
+**Each release** (on Windows, `.\build.ps1 <version> -Key <key file>` does step 2 for you
+and also makes the installer and the portable zip; see [Building](#building)):
 
 1. Raise the version number.
 2. Build and sign. This creates `vchat.exe` plus `vchat.exe.sig`. Always keep them together:
@@ -273,7 +281,28 @@ make linux      # dist/vchat-linux-amd64
 make mac        # run on a Mac (the macOS tray needs cgo)
 ```
 
-On Windows without `make`:
+**A whole Windows release on your PC:** `build.ps1` does what the release workflow does,
+in PowerShell. It puts `vchat.exe` and its signature, `V-Chat-Setup-<version>.exe` (if
+[Inno Setup 6](https://jrsoftware.org/isdl.php) is installed) and the portable zip in
+`dist\`:
+
+```bash
+.\build.ps1 0.4.0 -Key D:\Keys\vchat-release.key
+```
+
+- **Without `-Key`:** you get an unsigned test build that never updates itself.
+- **More options:** `-Test` runs the tests first, `-SkipInstaller` and `-SkipPortable`
+  leave those out, and `-Iscc` points to Inno Setup. `Get-Help .\build.ps1 -Detailed`
+  lists them all.
+- **Only one place per version:** build each version here or by pushing a tag to GitHub,
+  not both.
+- **If Windows refuses to run the script:** start it with:
+
+```bash
+powershell -ExecutionPolicy Bypass -File .\build.ps1 0.4.0 -Key D:\Keys\vchat-release.key
+```
+
+**Just the program, by hand:**
 
 ```bash
 go generate ./cmd/vchat

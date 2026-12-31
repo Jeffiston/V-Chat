@@ -91,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PATCH /api/messages/{id}", s.patchMessage)
 	api.HandleFunc("DELETE /api/messages/{id}", s.deleteMessage)
 	api.HandleFunc("POST /api/messages/{id}/react", s.postReact)
+	api.HandleFunc("POST /api/messages/{id}/forward", s.postForward)
 	api.HandleFunc("GET /api/messages/{id}/info", s.getMessageInfo)
 	api.HandleFunc("POST /api/groups", s.postGroup)
 	api.HandleFunc("PATCH /api/groups/{id}", s.patchGroup)
@@ -353,6 +354,22 @@ func (s *Server) playSound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// postForward forwards a message to other chats: {"to": ["dm:<id>", "g:<id>"]}.
+func (s *Server) postForward(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		To []string `json:"to"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	ms, err := s.svc.Forward(r.PathValue("id"), body.To)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"messages": nonNil(ms)})
 }
 
 func (s *Server) patchMessage(w http.ResponseWriter, r *http.Request) {
